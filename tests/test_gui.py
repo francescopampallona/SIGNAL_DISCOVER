@@ -1,10 +1,11 @@
-"""Exercise scan → automatic analysis → cached detail, without new radio access."""
+"""Exercise automatic classification, cached RF detail and serial content requests."""
 import json
 from pathlib import Path
 import tempfile
 import threading
 import time
 import tkinter as tk
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -12,6 +13,9 @@ import numpy as np
 
 from signal_discover.gui import Application, compact_spectrum
 from signal_discover import backend
+from signal_discover.content import ContentResult, inspect_content
+from signal_discover.discovery import ClassifiedSignal
+from signal_discover.models import Candidate, CaptureConfig
 from signal_discover.reports import export_analysis, export_csv
 from signal_discover.settings import DEFAULTS, load_settings, save_settings
 
@@ -50,6 +54,7 @@ class GuiIntegrationTests(unittest.TestCase):
         if self.app.worker:
             self.app.worker.join(timeout=15)
         self.error_patch.stop()
+        self.app.update_idletasks()
         self.app.destroy()
 
     def pump_until(self, predicate, timeout=25):
@@ -77,9 +82,18 @@ class GuiIntegrationTests(unittest.TestCase):
         self.assertGreaterEqual(int(app.table["height"]), 16)
         item = min(app.table_records,
                    key=lambda key: abs(app.table_records[key].analysis.frequency_hz - 100.1e6))
-        with patch.object(backend, "capture", side_effect=AssertionError("Il clic non deve acquisire nuovi campioni")):
+        with patch("signal_discover.gui.inspect_content", wraps=inspect_content) as inspect:
             app.table.selection_set(item)
             self.pump_until(lambda: app.analysis_result is not None and app.busy is None)
+            inspect.assert_called_once()
+            content = app.content_panel.result
+            self.assertTrue(content.demo)
+            self.assertFalse(content.error)
+            self.assertIsNotNone(content.audio)
+            app._select_candidate()
+            self.assertIs(app.content_panel.result, content)
+            self.assertIsNone(app.busy)
+            inspect.assert_called_once()
         self.assertIn("FM", app.analysis_result.modulation)
         self.assertIs(app.analysis_result, app.table_records[item].analysis)
         self.assertEqual(app.analysis_result.encryption_status, "Indeterminabile")
@@ -90,15 +104,17 @@ class GuiIntegrationTests(unittest.TestCase):
             csv_path, json_path = Path(temp) / "signals.csv", Path(temp) / "report.json"
             export_csv(str(csv_path), app.discovery_result)
             export_analysis(str(json_path), app.analysis_result, app.analysis_demo,
-                            app.last_scan_config, app.last_capture_config)
+                            app.last_scan_config, app.last_capture_config, content=content.summary())
             self.assertIn("demo", csv_path.read_text(encoding="utf-8-sig"))
             self.assertIn("modulation_family", csv_path.read_text(encoding="utf-8-sig"))
             report = json.loads(json_path.read_text(encoding="utf-8"))
             self.assertEqual(report["source"], "demo")
             self.assertEqual(report["capture_settings"]["sample_rate"], 8_000_000)
             self.assertNotIn("tools_dir", report["capture_settings"])
+            self.assertEqual(report["content"]["source"], "demo")
+            self.assertEqual(report["content"]["audio"]["sample_rate"], 48000)
 
-    def test_click_during_auto_analysis_does_not_stop_or_recapture(self):
+    def test_click_during_auto_analysis_queues_content_between_captures(self):
         app = self.app
         app.inputs["start_mhz"].set("90")
         app.inputs["end_mhz"].set("110")
@@ -106,6 +122,7 @@ class GuiIntegrationTests(unittest.TestCase):
         gate = threading.Event()
         actual_capture = backend.capture
         calls = []
+        content_calls = []
 
         def capture(config, stop):
             calls.append(config.frequency_hz)
@@ -113,7 +130,12 @@ class GuiIntegrationTests(unittest.TestCase):
                 gate.wait(10)
             return actual_capture(config, stop)
 
-        with patch.object(backend, "capture", side_effect=capture):
+        def inspect(record, stop):
+            content_calls.append((record, len(calls), threading.current_thread().name))
+            return ContentResult(record.analysis.frequency_hz, demo=True)
+
+        with patch.object(backend, "capture", side_effect=capture), \
+                patch("signal_discover.gui.inspect_content", side_effect=inspect):
             try:
                 app.start_scan()
                 self.pump_until(lambda: bool(app.table_records) and len(calls) == 2)
@@ -122,11 +144,81 @@ class GuiIntegrationTests(unittest.TestCase):
                 self.assertEqual(app.busy, "discovery")
                 self.assertFalse(app.stop_event.is_set())
                 self.assertEqual(len(calls), 2)
+                self.assertEqual(content_calls, [])
             finally:
                 gate.set()
             self.pump_until(lambda: app.busy is None)
         self.assertEqual(len(app.table_records), 2)
         self.assertTrue(app.analysis_demo)
+        self.assertEqual(len(content_calls), 1)
+        self.assertEqual(content_calls[0][2], "signal-discover-discovery")
+        self.assertIsNotNone(app.content_panel.result)
+
+    @staticmethod
+    def record(frequency=100e6):
+        return ClassifiedSignal(Candidate(frequency, 200_000, -20, -60, 40),
+                                SimpleNamespace(frequency_hz=frequency),
+                                CaptureConfig(frequency, demo=True), "2026-11-27T00:00:00+00:00")
+
+    def test_new_selection_does_not_display_old_content_and_cache_is_reused(self):
+        app = self.app
+        first, second = self.record(), self.record(101e6)
+        gate, started = threading.Event(), threading.Event()
+        calls = []
+
+        def inspect(record, stop):
+            calls.append(record)
+            if record is first:
+                started.set()
+                gate.wait(10)
+            return ContentResult(record.analysis.frequency_hz, demo=True)
+
+        with patch("signal_discover.gui.inspect_content", side_effect=inspect):
+            try:
+                app._request_content(first)
+                self.pump_until(started.is_set)
+                app._request_content(second)
+            finally:
+                gate.set()
+            self.pump_until(lambda: app.busy is None)
+            self.assertEqual(calls, [first, second])
+            self.assertEqual(app.content_panel.result.frequency_hz, 101e6)
+            app._request_content(first)
+            self.assertEqual(app.content_panel.result.frequency_hz, 100e6)
+            self.assertIsNone(app.busy)
+            self.assertEqual(calls, [first, second])
+            app.analysis_record = first
+            app._retry_content()
+            self.pump_until(lambda: app.busy is None)
+            self.assertEqual(calls, [first, second, first])
+
+    def test_stop_marks_waiting_content_cancelled_and_discards_pending_requests(self):
+        app = self.app
+        app.analysis_record = record = self.record()
+        app._launch("content", lambda stop: stop.wait(10))
+        app._request_content(record)
+        app.stop()
+        self.pump_until(lambda: app.busy is None)
+        self.assertTrue(app.content_requests.empty())
+        self.assertTrue(app.content_panel.result.cancelled)
+        self.assertEqual(len(app.content_cache), 0)
+
+    def test_only_latest_queued_selection_is_acquired(self):
+        app = self.app
+        records = [self.record(100e6 + i * 1e6) for i in range(3)]
+        gate = threading.Event()
+        with patch("signal_discover.gui.inspect_content",
+                   side_effect=lambda record, stop: ContentResult(record.analysis.frequency_hz, demo=True)) as inspect:
+            try:
+                app._launch("content", lambda stop: gate.wait(10))
+                for record in records:
+                    app._request_content(record)
+            finally:
+                gate.set()
+            self.pump_until(lambda: app.busy is None)
+            inspect.assert_called_once()
+            self.assertIs(inspect.call_args.args[0], records[-1])
+            self.assertEqual(app.content_panel.result.frequency_hz, 102e6)
 
     def test_external_preferences_refresh_without_losing_pending_local_edits(self):
         app = self.app

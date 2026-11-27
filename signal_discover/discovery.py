@@ -2,8 +2,9 @@
 
 The radio is always owned by one operation at a time. Only analyses assigned a
 specific modulation family become visible records; their small plotting arrays
-are retained so opening a detail never needs a second acquisition. Raw IQ is
-released as soon as each candidate has been analyzed.
+are retained for immediate RF detail. Optional content preview requests are
+serviced between candidate captures by the same worker. Raw IQ is released
+as soon as each candidate has been analyzed.
 """
 from __future__ import annotations
 
@@ -17,6 +18,7 @@ import numpy as np
 from . import backend
 from .analysis import AnalysisResult, analyze
 from .models import Candidate, CaptureConfig, ScanConfig, ScanResult, ScanUpdate
+from .radio_analysis import analysis_capture_config, analyze_with_gain_retry, broadcast_band
 
 
 _FAMILIES = {
@@ -24,6 +26,8 @@ _FAMILIES = {
     "AM possibile": "AM",
     "ASK / OOK possibile": "ASK / OOK",
     "FM / modulazione angolare possibile": "FM",
+    "FM broadcast stereo (pilota 19 kHz rilevato)": "FM",
+    "FM broadcast mono possibile": "FM",
     "FSK a due livelli possibile": "FSK",
     "PSK possibile": "PSK",
 }
@@ -85,7 +89,8 @@ class DiscoveryUpdate:
 
 def discover(config: ScanConfig, capture_template: CaptureConfig,
              stop: threading.Event,
-             on_update: Callable[[DiscoveryUpdate], None]) -> DiscoveryResult:
+             on_update: Callable[[DiscoveryUpdate], None],
+             service_requests: Optional[Callable[[threading.Event], None]] = None) -> DiscoveryResult:
     """Sweep, then classify candidates in descending SNR order.
 
     Acquisition settings are snapshotted before the sweep. The template supplies
@@ -144,6 +149,8 @@ def discover(config: ScanConfig, capture_template: CaptureConfig,
 
     ordered = sorted(result.scan.signals, key=lambda item: item.snr_db, reverse=True)
     for index, candidate in enumerate(ordered):
+        if service_requests is not None and not stop.is_set():
+            service_requests(stop)
         if stop.is_set():
             result.cancelled = True
             break
@@ -151,8 +158,8 @@ def discover(config: ScanConfig, capture_template: CaptureConfig,
         progress = .25 + .75 * index / result.total_candidates
         emit(progress, f"Analisi automatica {index + 1}/{result.total_candidates} · "
              f"{frequency:.6f} MHz · {len(result.signals)} classificate")
-        acquisition = replace(template, frequency_hz=candidate.frequency_hz,
-                              bandwidth_hint_hz=candidate.bandwidth_hz)
+        acquisition = analysis_capture_config(replace(template, frequency_hz=candidate.frequency_hz,
+                                                     bandwidth_hint_hz=candidate.bandwidth_hz))
         result.attempted += 1
         try:
             iq = backend.capture(acquisition, stop)
@@ -172,7 +179,11 @@ def discover(config: ScanConfig, capture_template: CaptureConfig,
             break
         accepted = None
         try:
-            analysis = analyze(iq, bandwidth_hint_hz=acquisition.bandwidth_hint_hz)
+            analysis, acquisition = analyze_with_gain_retry(
+                iq, acquisition, stop, analyze, lambda message: emit(progress, message))
+        except backend.CancelledError:
+            result.cancelled = True
+            break
         except ValueError as exc:
             if stop.is_set():
                 result.cancelled = True
@@ -188,6 +199,12 @@ def discover(config: ScanConfig, capture_template: CaptureConfig,
                 result.cancelled = True
                 break
             if modulation_family(analysis):
+                if (modulation_family(analysis) == "FM" and broadcast_band(analysis.frequency_hz)
+                        and any(item.modulation_family == "FM"
+                                and abs(item.analysis.frequency_hz - analysis.frequency_hz) < 75_000
+                                for item in result.signals)):
+                    result.rejected += 1
+                    continue
                 accepted = ClassifiedSignal(
                     candidate=replace(candidate), analysis=_cache_analysis(analysis),
                     capture_config=acquisition,
@@ -204,6 +221,8 @@ def discover(config: ScanConfig, capture_template: CaptureConfig,
              f"{len(result.signals)} con modulazione · {result.rejected} escluse",
              signal=accepted)
 
+    if service_requests is not None and not stop.is_set() and not result.error:
+        service_requests(stop)
     if stop.is_set():
         result.cancelled = True
     if result.cancelled:

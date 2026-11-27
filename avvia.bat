@@ -4,7 +4,7 @@ cd /d "%~dp0"
 set "SD_PYTHON=python"
 if exist "%~dp0.venv\Scripts\python.exe" set "SD_PYTHON=%~dp0.venv\Scripts\python.exe"
 
-"%SD_PYTHON%" -c "import sys; assert sys.version_info >= (3, 9); import tkinter, numpy, scipy, matplotlib" >nul 2>&1
+"%SD_PYTHON%" -c "import sys; assert sys.version_info >= (3, 9); import tkinter, numpy, scipy, matplotlib, sounddevice; from PIL import Image, ImageTk" >nul 2>&1
 if errorlevel 1 goto setup_needed
 
 "%SD_PYTHON%" -m signal_discover %*

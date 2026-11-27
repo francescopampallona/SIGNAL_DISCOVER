@@ -1,8 +1,8 @@
 # Signal Discover
 
-Applicazione Python con interfaccia desktop in italiano per cercare segnali con **HackRF One**, analizzare automaticamente ogni frequenza candidata e mostrare nell'elenco solo i risultati con una famiglia di modulazione assegnata. La scansione copre un intervallo configurabile entro **1–6000 MHz**, il campo operativo dichiarato per HackRF One. Gli strumenti ufficiali `hackrf_sweep` e `hackrf_transfer` gestiscono la ricezione; NumPy e SciPy elaborano i dati, mentre Tkinter e Matplotlib mostrano risultati e grafici.
+Applicazione Python con interfaccia desktop in italiano per cercare segnali con **HackRF One**, analizzare automaticamente ogni frequenza candidata e mostrare nell'elenco solo i risultati con una famiglia di modulazione assegnata. La scansione copre un intervallo configurabile entro **1–6000 MHz**, il campo operativo dichiarato per HackRF One. Gli strumenti ufficiali `hackrf_sweep` e `hackrf_transfer` gestiscono scansioni e acquisizioni; su Windows l'ascolto continuo usa direttamente la DLL `libhackrf` locale. NumPy e SciPy elaborano i dati, mentre Tkinter e Matplotlib mostrano risultati e grafici.
 
-L'analisi propone una possibile famiglia di modulazione con confidenza qualitativa. Lo stato della **cifratura resta indeterminabile**: la sola forma d'onda non permette di stabilire se i dati siano cifrati. Questa versione non implementa decodificatori di protocollo o decrittazione.
+L'analisi propone una possibile famiglia di modulazione con confidenza qualitativa. Aprendo un dettaglio, l'app prova inoltre a ricavare un'anteprima dei contenuti nei formati supportati: audio AM/FM, testo AX.25 AFSK1200 e video analogico monocromatico sperimentale. Per AM e FM è disponibile anche **l'ascolto continuo in tempo reale**, avviato dall'utente. Lo stato della **cifratura resta indeterminabile**: la sola forma d'onda e l'assenza di contenuti riconosciuti non permettono di stabilire se i dati siano cifrati. Non è implementata alcuna decrittazione.
 
 ## Installazione su Windows
 
@@ -12,6 +12,8 @@ Occorrono Python 3.9 o successivo con Tkinter e, per la ricezione reale, gli Hac
 python -m venv .venv
 .venv\Scripts\python -m pip install -r requirements.txt
 ```
+
+Le dipendenze includono `sounddevice` per l'uscita audio in tempo reale; su questo PC è installata la versione **0.5.6**. Se aggiorni una copia precedente dell'applicazione, esegui nuovamente il comando di installazione dei requisiti. L'ascolto live usa il dispositivo di uscita audio predefinito del sistema.
 
 Avvio normale:
 
@@ -72,14 +74,49 @@ Su Linux installa anche Tkinter, se la distribuzione lo fornisce separatamente, 
 2. Imposta la risoluzione FFT, il numero di passate e la soglia in dB sopra il rumore stimato. I valori iniziali del programma sono bin da 100 kHz, tre passate e soglia di 10 dB; le impostazioni locali salvate hanno precedenza. Per una ricerca ampia, soglia **15 dB** e almeno **due presenze** sono un punto di partenza utile per ridurre i candidati occasionali. Più passate aumentano le occasioni di osservare segnali intermittenti.
 3. Premi **Scansiona e analizza**. La prima fase percorre l'intervallo e aggiorna lo spettro energetico, consultabile con **Mostra spettro**. Lo spettro parte nascosto per lasciare più spazio alla tabella. La seconda fase acquisisce e analizza, in sequenza, **tutti i candidati** che soddisfano soglia e presenze minime. L'avanzamento distingue le due fasi e indica quanti candidati sono già stati analizzati.
 4. L'elenco si popola progressivamente solo con segnali a cui l'analisi assegna una famiglia di modulazione, riportata nella colonna dedicata insieme alla confidenza. I risultati non determinati e l'ipotesi generica ambigua “QAM / OFDM possibili” restano esclusi. Una famiglia identificabile, per esempio PSK, può comparire anche con confidenza bassa: resta un'ipotesi da valutare.
-5. Fai clic su una riga per vedere immediatamente l'analisi già memorizzata: spettro, andamento temporale, costellazione, modulazione e limiti della misura. Il clic non avvia una nuova acquisizione e funziona anche mentre vengono analizzati gli altri candidati. Per approfondire una frequenza scelta da te rimane disponibile l'analisi manuale.
-6. Esporta l'elenco filtrato in CSV e il rapporto del dettaglio selezionato in JSON. Il CSV comprende famiglia, ipotesi completa, confidenza, misure dell'analisi e relativo orario. La provenienza reale o demo è riportata nei dati esportati. I CSV dell'utility di verifica hardware contengono invece candidati grezzi, indicati come `scan_candidate`, con le colonne di classificazione vuote.
+5. Fai clic su una riga per vedere immediatamente le misure RF già memorizzate: spettro, andamento temporale, costellazione, modulazione e limiti della misura. Il dettaglio comprende una scheda per le misure e una per il contenuto. Per una modulazione supportata, la prima apertura del contenuto richiede una **nuova breve acquisizione**, da cui tentare audio, testo o video. Se la classificazione automatica è ancora in corso, questa richiesta viene eseguita tra due acquisizioni dei candidati, poi la classificazione riprende. Per approfondire una frequenza scelta da te rimane disponibile l'analisi manuale; anche il suo risultato avvia la ricerca del contenuto.
+6. Per un segnale AM o FM premi **Avvia ascolto live** nella scheda del contenuto. **Ferma ascolto** rilascia la radio; il volume si può regolare durante l'ascolto. **Ascolta anteprima** riproduce invece soltanto la breve registrazione già acquisita.
+7. Esporta l'elenco filtrato in CSV e il rapporto del dettaglio selezionato in JSON. Il CSV comprende famiglia, ipotesi completa, confidenza, misure dell'analisi e relativo orario. La provenienza reale o demo è riportata nei dati esportati. I CSV dell'utility di verifica hardware contengono invece candidati grezzi, indicati come `scan_candidate`, con le colonne di classificazione vuote.
 
-È possibile interrompere un'operazione. Durante la classificazione automatica, l'interruzione conserva i risultati già completati. Interrompere la prima fase di scansione termina la ricerca senza avviare successive acquisizioni IQ. Scansione e acquisizione approfondita usano la stessa radio e vengono eseguite una alla volta; consultare un dettaglio memorizzato non occupa la radio.
+È possibile interrompere un'operazione. Durante la classificazione automatica, l'interruzione conserva i risultati già completati. Interrompere la prima fase di scansione termina la ricerca senza avviare successive acquisizioni IQ. Tutte le operazioni radio — scansione, analisi RF, acquisizione dei contenuti e ascolto live — condividono un solo ricevitore, senza accessi contemporanei al dispositivo. Consultare le misure memorizzate è immediato; un contenuto non ancora acquisito deve invece attendere il proprio turno.
 
 L'analisi automatica non applica un limite nascosto al numero di candidati. Su tutto lo spettro può richiedere molto più tempo della sola scansione, perché ogni candidato comporta una nuova acquisizione e un'elaborazione. Ridurre l'intervallo, aumentare la soglia o richiedere più presenze riduce il lavoro, ma può anche escludere segnali deboli o intermittenti. Un elenco vuoto significa che nessun candidato ha ottenuto una famiglia ammessa dal filtro, non che lo spettro sia necessariamente privo di segnali.
 
 Il guadagno LNA è configurabile da 0 a 40 dB a passi di 8; il VGA da 0 a 62 dB a passi di 2. Un guadagno troppo alto può saturare il ricevitore e produrre falsi segnali. L'amplificatore RF e l'alimentazione della porta antenna sono mantenuti disattivati. I comandi emessi dall'applicazione sono esclusivamente di ricezione.
+
+### Ascolto in tempo reale
+
+**Avvia ascolto live** riceve e demodula continuamente il segnale selezionato, con uscita **mono a 48 kHz**. L'audio prosegue fino a **Ferma ascolto**, al cambio della riga selezionata, alla chiusura dell'app o a un errore del dispositivo. Cambiare riga arresta l'ascolto precedente; per ascoltare la nuova frequenza premi nuovamente il pulsante di avvio. Il cursore **Volume**, inizialmente al 25%, agisce sul flusso live senza riavviare la ricezione.
+
+Se è ancora in corso la classificazione automatica, la richiesta live attende la fine dell'acquisizione corrente. La classificazione rimane in pausa durante l'ascolto e **riprende dopo Ferma ascolto**, conservando i risultati già ottenuti. Il pulsante generale di interruzione arresta invece l'intera operazione. Questa gestione evita di usare contemporaneamente HackRF per due frequenze.
+
+Nella banda 87,5–108 MHz il ricevitore live usa il profilo **FM larga, con canale da 200 kHz**. Se una frequenza inserita manualmente in questa banda non ha ottenuto una classificazione FM, l'interfaccia può offrire l'ascolto come **tentativo manuale**: l'attivazione di quel profilo non cambia l'etichetta della classificazione e non prova la presenza di una stazione FM. Fuori da questa banda, il live è disponibile per le famiglie AM o FM riconosciute.
+
+L'ascolto live è separato dalla cache delle anteprime. Non ripete in ciclo il breve WAV e non viene esportato dal pulsante **Salva WAV**, che conserva l'anteprima. La modalità demo produce un segnale sintetico continuo e resta indicata come demo.
+
+### Riconoscimento delle stazioni FM
+
+Nella banda 87,5–108 MHz la verifica FM usa un canale da **200 kHz**, anche quando la scansione energetica ha trovato soltanto una porzione stretta del segnale. Cerca inoltre un **pilota a 19 kHz** stabile nel segnale demodulato, con caratteristiche compatibili con il multiplex FM. Il risultato “FM broadcast stereo (pilota 19 kHz rilevato)” indica questa evidenza nella forma d'onda; **l'audio riprodotto rimane mono**. In assenza di un pilota verificato, una compatibilità con audio FM può essere riportata come “FM broadcast mono possibile”, con confidenza bassa. La sola appartenenza alla banda FM non determina la classificazione.
+
+Per le acquisizioni reali in questa banda, se il picco delle componenti IQ resta sotto il **12% del fondo scala ADC** e non è rilevato clipping apprezzabile, l'app può effettuare una seconda acquisizione con **LNA e VGA almeno a 32 dB**, conservando eventuali guadagni già superiori. Il risultato della seconda cattura viene valutato prima di essere conservato. Gli eventuali guadagni adottati rimangono associati a quel segnale e vengono riutilizzati nel suo dettaglio; **non modificano le preferenze globali salvate**. Non si tratta di un controllo automatico continuo del guadagno durante l'ascolto.
+
+## Anteprima dei contenuti
+
+L'anteprima tenta soltanto formati per i quali esiste un'elaborazione dedicata. Non basta che un segnale sia digitale o che la sua modulazione sia stata stimata per ricavarne automaticamente il contenuto.
+
+| Contenuto | Supporto e criterio | Consultazione ed esportazione |
+| --- | --- | --- |
+| Audio | Demodulazione AM e FM mono. Un risultato indica **audio possibile**, che può contenere voce, musica, toni, dati udibili o rumore; non identifica semanticamente voce o musica. | **Ascolta anteprima**, **Ferma riproduzione** e volume iniziale al 25%; esportazione WAV PCM a 16 bit. La riproduzione della breve anteprima usa `winsound` ed è disponibile su Windows; sugli altri sistemi resta l'esportazione WAV. L'ascolto live usa invece `sounddevice`. |
+| Testo | AX.25 su AFSK1200 Bell 202: soltanto frame UI con PID `0xF0`, struttura e indirizzi validi, FCS CRC-16/X.25 corretto e payload ASCII leggibile. Frame incompleti, corrotti, binari o non supportati non diventano testo. | Lettura del testo ricevuto, con mittente e destinatario del frame, ed esportazione TXT. |
+| Video | Anteprima analogica AM/FM sperimentale in bianco e nero, abilitata solo quando sono verificati sincronismi orizzontali e verticali ripetuti. Riconosce cadenze 625/50 compatibili con PAL/SECAM e 525/59,94 compatibili con NTSC; la cadenza non identifica il sistema colore. | Riproduzione di una breve sequenza di campi nella finestra ed esportazione GIF. Non è una ricezione video continua e non ricostruisce colore o interlacciatura completa. |
+
+Per AM, FM e FSK l'acquisizione del contenuto usa normalmente **2 secondi a 8 MS/s**. Se la banda indicativa è almeno 500 kHz, usa **0,5 secondi a 20 MS/s**, così da cercare anche un eventuale video analogico sufficientemente ampio. Una cattura breve può non contenere un pacchetto completo o un numero sufficiente di sincronismi. In demo restano i limiti del generatore sintetico: al massimo 0,25 secondi e 4 milioni di campioni, con durata effettiva indicata nelle note.
+
+L'audio FM di banda larga è mono, con de-enfasi a 50 µs. L'eventuale riconoscimento del pilota stereo non comporta la separazione dei canali sinistro e destro; RDS non è decodificato. Il decoder video mostra fino a 12 campi a risoluzione ridotta, ricavati dalla parte iniziale della cattura. Queste anteprime servono a esaminare il segnale e non sostituiscono ricevitori o decodificatori dedicati.
+
+Il programma mantiene in memoria **fino a otto anteprime recenti**. Riaprire un contenuto ancora presente nella cache riutilizza l'anteprima e non occupa la radio. **Riprova contenuto** richiede una nuova acquisizione, utile se il segnale era intermittente. Se selezioni rapidamente più frequenze, la richiesta in attesa più recente sostituisce le precedenti, mentre l'acquisizione eventualmente già iniziata viene completata. Una nuova scansione svuota questa cache. Le misure RF e il contenuto possono quindi riferirsi a istanti diversi: un segnale può cambiare o sparire tra le due acquisizioni.
+
+Non sono implementati decodificatori generici per RDS, DMR, DVB-T, ATSC, Wi-Fi o flussi multimediali digitali. Un risultato **contenuto non determinabile** può dipendere da un formato non supportato, una cattura insufficiente, una stima di modulazione errata o scarsa qualità del segnale; non dimostra che il contenuto sia cifrato. La verifica dei frame AX.25 conferma la struttura e l'integrità del pacchetto ricevuto, non l'identità del mittente.
 
 ## Interpretazione dei risultati
 
@@ -88,7 +125,7 @@ Il guadagno LNA è configurabile da 0 a 40 dB a passi di 8; il VGA da 0 a 62 dB 
 - **Livello in dB:** valore relativo prodotto dalla misura, non potenza assoluta calibrata in dBm. Cambiare guadagno o impostazioni FFT può cambiare il livello riportato.
 - **SNR:** stima ricavata dal segnale e dal fondo osservato; interferenze, bande affollate e rumore non uniforme ne limitano l'affidabilità.
 - **Modulazione:** ipotesi euristica ricavata dalle proprietà dei campioni IQ, con confidenza qualitativa e possibili alternative. La confidenza non è una probabilità calibrata. L'elenco automatico richiede una famiglia assegnata e nasconde risultati sconosciuti o generici, ma ciò non rende certe le etichette mostrate. Una classificazione incerta è prevista soprattutto con poco segnale, più trasmissioni sovrapposte o una cattura breve.
-- **Cifratura:** “indeterminabile” significa che la misura non dispone di evidenze sufficienti. Segnali digitali, rumore apparente, alta entropia o una costellazione complessa non dimostrano la cifratura. Servirebbe riconoscere e decodificare un protocollo che esponga indicatori attendibili; questa funzione non è implementata.
+- **Cifratura:** “indeterminabile” significa che la misura non dispone di evidenze sufficienti. Segnali digitali, rumore apparente, alta entropia o una costellazione complessa non dimostrano la cifratura. Servirebbe riconoscere un protocollo che esponga indicatori attendibili e verificarli; i decoder di anteprima presenti non implementano questo accertamento.
 
 ## Limiti della scansione
 
@@ -98,7 +135,7 @@ Una risoluzione grossolana facilita la ricerca su un intervallo ampio ma può na
 
 L'acquisizione approfondita supporta 8, 10, 12.5, 16 e 20 MS/s, con durata configurabile. Il valore predefinito è 8 MS/s per 0.25 secondi. La documentazione HackRF [sconsiglia il campionamento sotto 8 MHz](https://hackrf.readthedocs.io/en/latest/sampling_rate.html). La banda istantanea della cattura resta limitata: segnali più ampi possono essere troncati e la loro analisi incompleta. Catture più lunghe e frequenze di campionamento maggiori richiedono più memoria e più tempo di calcolo.
 
-Per contenere i tempi di calcolo, nelle catture reali più lunghe il programma cerca l'intervallo con maggiore energia nel canale selezionato lungo tutta la registrazione. Calcola le misure su una finestra di massimo 0.25 secondi e 4 milioni di campioni, indicando l'intervallo scelto nel rapporto. La demo genera al massimo questa durata di campioni e segnala l'eventuale limitazione nelle note. I campioni IQ temporanei vengono eliminati dopo la lettura; CSV e JSON conservano i risultati, non la registrazione grezza.
+Per contenere i tempi di calcolo delle **misure RF**, nelle catture reali più lunghe il programma cerca l'intervallo con maggiore energia nel canale selezionato lungo tutta la registrazione. Calcola le misure su una finestra di massimo 0.25 secondi e 4 milioni di campioni, indicando l'intervallo scelto nel rapporto. La ricerca dei contenuti usa un'acquisizione separata e i rispettivi decoder. La demo genera al massimo questa durata di campioni e segnala l'eventuale limitazione nelle note. I campioni IQ temporanei vengono eliminati dopo la lettura; CSV e JSON conservano i risultati, non la registrazione grezza. WAV, TXT e GIF consentono di conservare separatamente le anteprime disponibili.
 
 ## Verifica del software
 
@@ -110,7 +147,48 @@ I test automatici usano campioni sintetici e simulazioni dei processi esterni:
 
 Coprono la logica di elaborazione e il comportamento del software nelle condizioni simulate. Per la verifica completa occorre una prova con HackRF One, una sorgente nota e un'antenna appropriata.
 
+I decoder di contenuto sono verificati con segnali sintetici e casi negativi. Le prove hardware descritte sopra riguardano scansione e misure RF: non costituiscono una verifica della ricezione reale di testo AX.25 o video analogico. Un contenuto dimostrativo non è una trasmissione ricevuta dall'ambiente.
+
+Prima dell'aggiornamento del riconoscimento FM, l'acquisizione del contenuto era stata provata con HackRF riaprendo una precedente analisi a circa 107,2 MHz: erano stati acquisiti **2 secondi reali a 8 MS/s**, senza un contenuto che superasse i controlli dei decoder. Le classificazioni di quella prova erano risultate ambigue. È un risultato storico della versione precedente, non una verifica di ascolto audio reale riuscito né l'esito del riconoscimento FM attuale.
+
+Per ripetere la prova completa di classificazione e contenuto su una frequenza scelta: `.venv\Scripts\python tools\verify_content.py --frequency-mhz 107.2 --bandwidth-khz 200`. Per simulare l'apertura di un dettaglio già classificato: `.venv\Scripts\python tools\verify_content.py --previous-analysis verification\fm_analisi.json`. La seconda forma riusa soltanto le misure RF del rapporto e acquisisce nuovi campioni per il contenuto. Entrambe salvano un nuovo JSON in `verification` e un WAV soltanto se è disponibile audio; non avviano la riproduzione e non modificano le preferenze.
+
 La nuova procedura automatica si può verificare con `.venv\Scripts\python tools\verify_discovery.py`: esegue tre passate reali su 88–108 MHz, analizza ogni candidato e salva solo le famiglie assegnate in `verification/automatic_frequenze.csv`, insieme al riepilogo `automatic_verifica.json`. Non modifica le preferenze dell'app. Se tutte le analisi restano indeterminate, il CSV contiene soltanto l'intestazione: è il comportamento previsto dal filtro.
+
+### Verifica del riconoscimento FM aggiornato
+
+Una prova reale su **98–108 MHz**, con le impostazioni dell'interfaccia — tre passate, bin da **100 kHz**, soglia **10 dB** e almeno **una presenza** — ha rilevato **14 candidati** e conservato **2 classificazioni**, entrambe FM con pilota stereo verificabile:
+
+| Frequenza stimata | Risultato | Contrasto del pilota | Guadagni usati LNA / VGA |
+| --- | --- | --- | --- |
+| 98,699485 MHz | FM broadcast con pilota stereo | 20,504 dB | 32 / 32 dB |
+| 105,104151 MHz | FM broadcast con pilota stereo | 11,364 dB | 32 / 32 dB |
+
+Il rapporto è `verification/fm_current_settings.json`. Il risultato è stato ottenuto con bin da 100 kHz, senza richiedere una scansione a 25 kHz. I conteggi e le frequenze descrivono quella acquisizione e possono cambiare con l'ambiente RF. Questa prova conferma il percorso di classificazione aggiornato; la presenza del pilota non implica riproduzione stereo.
+
+Per una verifica automatica aggiuntiva con bin più piccoli:
+
+```powershell
+.venv\Scripts\python tools\verify_fm.py
+```
+
+Questo comando usa tre passate su 98–108 MHz, bin da **25 kHz**, soglia **10 dB** e almeno **due presenze**; quindi ha parametri diversi dalla prova dell'interfaccia riportata nella tabella. Salva `verification/fm_corrected_frequencies.csv` e `verification/fm_corrected_verification.json`. Non avvia l'audio senza un'opzione esplicita e non modifica le preferenze. Per aggiungere una prova di ascolto limitata nel tempo, usa per esempio `--listen-seconds 15 --volume 0.08`: viene scelta una delle FM riconosciute, riprodotta al volume indicato e arrestata al termine. La durata consentita è 0–120 secondi e il volume 0–1.
+
+### Verifica reale dell'ascolto continuo
+
+L'ascolto live è stato provato su Windows a **98,699485 MHz**, usando il risultato FM con pilota stereo e guadagni LNA/VGA **32/32 dB**. La ricezione diretta tramite `libhackrf` ha alimentato l'uscita **mono a 48 kHz** di PortAudio sugli altoparlanti Realtek, con volume all'8%.
+
+| Misura della prova | Risultato |
+| --- | --- |
+| Durata complessiva, avvio incluso | 12,078 secondi |
+| Campioni IQ elaborati a 8 MS/s | 92.600.000 |
+| Campioni audio generati a 48 kHz | 555.600 |
+| Campioni audio riprodotti | 550.992, circa 11,48 secondi |
+| Blocchi IQ persi, campioni audio scartati, buffer audio vuoto e underflow del dispositivo | Tutti i quattro contatori a zero |
+| Tempo di arresto misurato | 0,047 secondi |
+| Disponibilità di HackRF dopo l'arresto | Confermata da `hackrf_info` |
+
+Il rapporto `verification/live_hardware.json` conserva questi dati. Durante questa prova non sono state segnalate interruzioni dai contatori del flusso audio. Il numero di campioni riprodotti è distinto da quello generato perché l'arresto interrompe anche l'audio ancora in attesa nel buffer.
 
 ## Riferimenti
 
@@ -118,3 +196,7 @@ La nuova procedura automatica si può verificare con `.venv\Scripts\python tools
 - [HackRF Tools: formato di hackrf_sweep e campioni IQ](https://hackrf.readthedocs.io/en/latest/hackrf_tools.html)
 - [Installazione ufficiale degli strumenti](https://hackrf.readthedocs.io/en/latest/installing_hackrf_software.html)
 - [Sample rate e filtri di banda](https://hackrf.readthedocs.io/en/latest/sampling_rate.html)
+- [GNU Radio: demodulazione FM in quadratura](https://wiki.gnuradio.org/index.php/Quadrature_Demod)
+- [GNU Radio: de-enfasi FM](https://wiki.gnuradio.org/index.php/FM_Deemphasis)
+- [TAPR: specifica AX.25 versione 2.2](https://files.tapr.org/tech_docs/AX25/AX25.2.2.pdf)
+- [ITU-R BT.470: sistemi televisivi analogici convenzionali](https://www.itu.int/rec/R-REC-BT.470/en)

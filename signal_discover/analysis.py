@@ -12,6 +12,7 @@ import numpy as np
 from scipy import signal
 
 from .models import Capture
+from .broadcast_fm import measure_broadcast_fm
 
 
 @dataclass
@@ -125,7 +126,10 @@ def analyze(capture: Capture, bandwidth_hint_hz: float = 100_000) -> AnalysisRes
     if room <= rate / 4096:
         raise ValueError("La frequenza selezionata è fuori dalla banda IQ utile.")
     notes = list(capture.notes)
-    hint = min(float(bandwidth_hint_hz), .75 * rate)
+    broadcast_band = 87_500_000 <= capture.requested_hz <= 108_000_000
+    # A sweep can see just a momentary FM sideband or quiet carrier. Its width
+    # must not truncate the RF channel used to search for multiplex evidence.
+    hint = min(max(float(bandwidth_hint_hz), 200_000. if broadcast_band else 0.), .75 * rate)
     half_window = min(max(hint * 1.25, 12_500.), room * .85, rate * .45)
     maximum = max(4096, min(4_000_000, int(rate * .25)))
     selected_start = _select_window(source, rate, offset,
@@ -151,6 +155,7 @@ def analyze(capture: Capture, bandwidth_hint_hz: float = 100_000) -> AnalysisRes
     channel = channel[trim:-trim] if trim else channel
     if channel.size < 512:
         raise ValueError("Acquisizione troppo breve per la larghezza di banda selezionata.")
+    broadcast = measure_broadcast_fm(channel, channel_rate) if broadcast_band else None
     nperseg = min(4096, max(256, 2 ** int(np.floor(np.log2(channel.size // 4)))))
     freqs, psd = signal.welch(channel, fs=channel_rate, nperseg=nperseg,
                               noverlap=nperseg // 2, return_onesided=False,
@@ -183,11 +188,14 @@ def analyze(capture: Capture, bandwidth_hint_hz: float = 100_000) -> AnalysisRes
                                  (floor * max(1, occupied_mask.sum()))))
     else:
         occupied, snr, center_offset = 0., 0., 0.
+    broadcast_verified = broadcast is not None and (broadcast.stereo_pilot or broadcast.mono_evidence)
+    if broadcast_verified:
+        center_offset = broadcast.metrics["fm_carrier_offset_hz"]
     # Refine the analysis channel around the measured emission. This rejects
     # adjacent channels outside the candidate bandwidth and improves envelope
     # measurements for narrow carriers acquired at multi-MHz sample rates.
     fine = _translate(channel, center_offset, channel_rate)
-    cutoff = min(.42 * channel_rate, max(occupied * .75, 6 * resolution))
+    cutoff = min(.42 * channel_rate, 100_000. if broadcast_verified else max(occupied * .75, 6 * resolution))
     taps = signal.firwin(129, cutoff, fs=channel_rate)
     fine = signal.lfilter(taps, [1.], fine)[128:].astype(np.complex64)
     if fine.size < 128:
@@ -220,7 +228,13 @@ def analyze(capture: Capture, bandwidth_hint_hz: float = 100_000) -> AnalysisRes
     modulation = "Non determinata"
     confidence = "bassa"
     alternatives: List[str] = []
-    if not present:
+    if broadcast is not None and broadcast.stereo_pilot and clipping <= .02:
+        modulation, confidence = "FM broadcast stereo (pilota 19 kHz rilevato)", "media"
+        alternatives = ["Multiplex FM con pilota stereo; RDS non decodificato"]
+        center_offset = broadcast.metrics["fm_carrier_offset_hz"]
+        notes.append("Rilevato un pilota a 19 kHz nel discriminatore FM, presente in entrambe le metà "
+                     "della cattura; verifica eseguita con canale RF di 200 kHz.")
+    elif not present:
         notes.append("Nessun segnale sufficientemente distinto dal rumore nel canale selezionato.")
     elif snr < 6 or clipping > .02:
         notes.append("Qualità insufficiente per una stima utile della modulazione.")
@@ -247,6 +261,12 @@ def analyze(capture: Capture, bandwidth_hint_hz: float = 100_000) -> AnalysisRes
         alternatives = ["Più segnali sovrapposti", "Segnale digitale o rumore strutturato"]
     else:
         alternatives = ["Modulazione digitale non identificata", "Segnali sovrapposti"]
+    if (broadcast is not None and broadcast.mono_evidence and clipping <= .02
+            and modulation in ("Non determinata", "FM / modulazione angolare possibile")):
+        modulation, confidence = "FM broadcast mono possibile", "bassa"
+        alternatives = ["FM senza pilota stereo rilevabile", "Altra modulazione FM con contenuto a bassa frequenza"]
+        notes.append("Discriminatore compatibile con audio FM, senza pilota stereo verificabile; "
+                     "l'ipotesi mono resta incerta.")
     if present and (low <= frequencies[0] + resolution or high >= frequencies[-1] - resolution):
         notes.append("Spettro vicino al limite della finestra: ripetere con una banda maggiore.")
         confidence = "bassa"
@@ -273,6 +293,8 @@ def analyze(capture: Capture, bandwidth_hint_hz: float = 100_000) -> AnalysisRes
         "analysis_sample_rate": channel_rate, "analyzed_duration_s": source.size / rate,
         "selected_start_s": selected_start / rate, "capture_duration_s": capture.samples.size / rate,
     }
+    if broadcast is not None:
+        metrics.update(broadcast.metrics)
     return AnalysisResult(
         frequency_hz=float(capture.requested_hz + center_offset),
         occupied_bandwidth_hz=float(occupied), snr_db=snr,

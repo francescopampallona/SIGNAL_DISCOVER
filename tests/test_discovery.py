@@ -1,7 +1,7 @@
 from dataclasses import replace
 import threading
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import numpy as np
 
@@ -60,11 +60,24 @@ class DiscoveryTests(unittest.TestCase):
         expected = {
             "AM possibile": "AM", "Portante / CW possibile": "CW", "ASK / OOK possibile": "ASK / OOK",
             "FM / modulazione angolare possibile": "FM", "FSK a due livelli possibile": "FSK",
+            "FM broadcast stereo (pilota 19 kHz rilevato)": "FM",
+            "FM broadcast mono possibile": "FM",
             "PSK possibile": "PSK",
         }
         for label, family in expected.items():
             self.assertEqual(discovery.modulation_family(analysis(label)), family)
         self.assertIsNone(discovery.modulation_family(analysis("QAM sconosciuta")))
+
+    def test_overlapping_broadcast_detections_do_not_duplicate_one_station(self):
+        label = "FM broadcast stereo (pilota 19 kHz rilevato)"
+        result, _, _ = self.run_discovery(labels=[
+            replace(analysis(label), frequency_hz=98.7e6),
+            replace(analysis(label), frequency_hz=98.73e6),
+            replace(analysis(label), frequency_hz=98.8e6),
+        ])
+        self.assertEqual([item.analysis.frequency_hz for item in result.signals], [98.7e6, 98.8e6])
+        self.assertEqual(result.rejected, 1)
+        self.assertEqual(result.attempted, 3)
 
     def test_strongest_first_and_scan_device_settings_are_snapshotted(self):
         self.config = replace(self.config, tools_dir="C:/hackrf", serial="abcd", lna_gain=24, vga_gain=32)
@@ -73,7 +86,7 @@ class DiscoveryTests(unittest.TestCase):
         result, _, capture = self.run_discovery()
         calls = [entry.args[0] for entry in capture.call_args_list]
         self.assertEqual([entry.frequency_hz for entry in calls], [200e6, 100e6, 300e6])
-        self.assertEqual([entry.bandwidth_hint_hz for entry in calls], [200_000, 100_000, 300_000])
+        self.assertEqual([entry.bandwidth_hint_hz for entry in calls], [200_000, 200_000, 300_000])
         for entry in calls:
             self.assertEqual((entry.tools_dir, entry.serial, entry.lna_gain, entry.vga_gain),
                              ("C:/hackrf", "abcd", 24, 32))
@@ -110,6 +123,119 @@ class DiscoveryTests(unittest.TestCase):
             discovery.discover(self.config, self.template, self.stop, update)
         self.assertEqual([kind for kind, _ in observed], ["capture", "result"] * 3)
 
+    def test_service_requests_share_the_worker_and_never_overlap_candidate_acquisitions(self):
+        events = []
+        worker_thread = threading.get_ident()
+        radio_lock = threading.Lock()
+        servicing = False
+        content_frequency = 900e6
+
+        def acquire(cfg, stop):
+            self.assertIs(stop, self.stop)
+            self.assertEqual(threading.get_ident(), worker_thread)
+            is_content = cfg.frequency_hz == content_frequency
+            self.assertEqual(servicing, is_content)
+            # Both kinds of acquisition compete for the same device lease. A
+            # concurrent or nested call must fail instead of waiting silently.
+            acquired = radio_lock.acquire(blocking=False)
+            self.assertTrue(acquired, "Acquisizioni radio sovrapposte")
+            try:
+                label = "content" if is_content else f"candidate:{cfg.frequency_hz / 1e6:g}"
+                events.extend((label + ":start", label + ":end"))
+                return self.iq
+            finally:
+                if acquired:
+                    radio_lock.release()
+
+        def service(stop):
+            nonlocal servicing
+            self.assertIs(stop, self.stop)
+            self.assertEqual(threading.get_ident(), worker_thread)
+            self.assertFalse(radio_lock.locked())
+            self.assertFalse(servicing)
+            servicing = True
+            events.append("service:start")
+            try:
+                discovery.backend.capture(replace(self.template, frequency_hz=content_frequency), stop)
+            finally:
+                servicing = False
+                events.append("service:end")
+
+        def classify(*args, **kwargs):
+            self.assertEqual(threading.get_ident(), worker_thread)
+            self.assertFalse(radio_lock.locked())
+            self.assertFalse(servicing)
+            events.append("analyze")
+            return analysis()
+
+        def update(event):
+            if event.signal is not None:
+                events.append("publish")
+
+        with patch.object(discovery.backend, "scan", return_value=self.scan), \
+                patch.object(discovery.backend, "capture", side_effect=acquire) as capture, \
+                patch.object(discovery, "analyze", side_effect=classify):
+            result = discovery.discover(self.config, self.template, self.stop, update,
+                                        service_requests=service)
+
+        service_events = ["service:start", "content:start", "content:end", "service:end"]
+        expected = []
+        for frequency in (200, 100, 300):
+            expected.extend(service_events)
+            expected.extend((f"candidate:{frequency}:start", f"candidate:{frequency}:end",
+                             "analyze", "publish"))
+        expected.extend(service_events)
+        self.assertEqual(events, expected)
+        self.assertEqual(capture.call_count, 7)  # Three candidate + four content acquisitions.
+        self.assertEqual(result.attempted, 3)
+        self.assertEqual(len(result.signals), 3)
+        self.assertFalse(result.cancelled)
+
+    def test_service_cancellation_before_first_capture_never_opens_candidate(self):
+        service = Mock(side_effect=lambda stop: stop.set())
+        result, _, capture = self.run_discovery(service_requests=service)
+        service.assert_called_once_with(self.stop)
+        capture.assert_not_called()
+        self.assertTrue(result.cancelled)
+        self.assertEqual(result.attempted, 0)
+        self.assertEqual(result.signals, [])
+
+    def test_service_cancellation_between_candidates_preserves_completed_result(self):
+        calls = []
+
+        def service(stop):
+            calls.append(stop)
+            if len(calls) == 2:
+                stop.set()
+
+        result, _, capture = self.run_discovery(service_requests=service)
+        self.assertEqual(calls, [self.stop, self.stop])
+        self.assertTrue(result.cancelled)
+        self.assertEqual(result.attempted, 1)
+        self.assertEqual(capture.call_count, 1)
+        self.assertEqual(len(result.signals), 1)
+        self.assertEqual(result.signals[0].candidate.frequency_hz, 200e6)
+
+    def test_final_service_runs_after_last_result_and_can_cancel_without_losing_results(self):
+        published = []
+        service_seen = []
+
+        def service(stop):
+            service_seen.append(len(published))
+            if len(published) == 3:
+                stop.set()
+
+        def update(event):
+            if event.signal is not None:
+                published.append(event.signal)
+
+        result, _, capture = self.run_discovery(on_update=update, service_requests=service)
+        self.assertEqual(service_seen, [0, 1, 2, 3])
+        self.assertEqual(result.signals, published)
+        self.assertEqual(result.attempted, 3)
+        self.assertEqual(capture.call_count, 3)
+        self.assertTrue(result.cancelled)
+
     def test_cancel_after_one_result_retains_cache_and_stops_radio(self):
         def update(event):
             if event.signal:
@@ -140,23 +266,29 @@ class DiscoveryTests(unittest.TestCase):
             stop.set()
             return replace(self.scan, completed_sweeps=1)
 
+        service = Mock()
         with patch.object(discovery.backend, "scan", side_effect=scan), \
                 patch.object(discovery.backend, "capture") as capture:
-            result = discovery.discover(self.config, self.template, self.stop, lambda _: None)
+            result = discovery.discover(self.config, self.template, self.stop, lambda _: None,
+                                        service_requests=service)
         self.assertTrue(result.cancelled)
         self.assertEqual(result.scan.completed_sweeps, 1)
         capture.assert_not_called()
+        service.assert_not_called()
 
     def test_disconnection_aborts_without_discarding_previous_analysis(self):
+        service = Mock()
         with patch.object(discovery.backend, "scan", return_value=self.scan), \
                 patch.object(discovery.backend, "capture", side_effect=[self.iq, RuntimeError("USB scollegato")]) as capture, \
                 patch.object(discovery, "analyze", return_value=analysis()):
-            result = discovery.discover(self.config, self.template, self.stop, lambda _: None)
+            result = discovery.discover(self.config, self.template, self.stop, lambda _: None,
+                                        service_requests=service)
         self.assertIn("USB scollegato", result.error)
         self.assertEqual(len(result.signals), 1)
         self.assertEqual(capture.call_count, 2)
         self.assertEqual(result.attempted, 2)
         self.assertFalse(result.cancelled)
+        self.assertEqual(service.call_count, 2)  # No final content request after a fatal device error.
 
     def test_invalid_channel_is_skipped_and_next_candidate_is_processed(self):
         result, updates, capture = self.run_discovery(labels=[ValueError("Campioni insufficienti"),

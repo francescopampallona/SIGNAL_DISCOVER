@@ -3,6 +3,9 @@ from __future__ import annotations
 import math
 import queue
 import threading
+from collections import OrderedDict
+from dataclasses import replace
+from datetime import datetime, timezone
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
@@ -13,7 +16,11 @@ from matplotlib.figure import Figure
 from . import backend
 from .analysis import analyze
 from .discovery import ClassifiedSignal, DiscoveryResult, discover
-from .models import CaptureConfig, ScanConfig, ScanResult
+from .content import ContentResult, inspect_content
+from .content_view import ContentPanel
+from .live_audio import run_live
+from .radio_analysis import analysis_capture_config, analyze_with_gain_retry
+from .models import Candidate, CaptureConfig, ScanConfig, ScanResult
 from .reports import export_analysis, export_csv
 from .settings import DEFAULT_PATH, equivalent_setting, load_settings, patch_settings
 
@@ -66,6 +73,17 @@ class Application(tk.Tk):
         self.last_capture_config = None
         self.analysis_scan_config = None
         self.table_records = {}
+        self.content_requests = queue.Queue()
+        self.content_cache = OrderedDict()
+        self.content_key = None
+        self.live_lock = threading.Lock()
+        self.live_request = None
+        self.live_stop_event = threading.Event()
+        self.live_token = 0
+        self.live_key = None
+        self.live_state = "idle"
+        self.live_volume = .25
+        self.live_stats = None
         self.demo = tk.BooleanVar(value=demo)
         self.status = tk.StringVar(value="Pronto. Avvia una scansione oppure attiva la demo.")
         self.source_text = tk.StringVar()
@@ -125,6 +143,8 @@ class Application(tk.Tk):
         style.map("TNotebook.Tab", background=[("selected", PANEL)],
                   foreground=[("selected", ACCENT)])
         style.configure("Horizontal.TProgressbar", background=ACCENT, borderwidth=0)
+        style.configure("Horizontal.TScale", background=ACCENT, troughcolor=FIELD,
+                        bordercolor=FIELD, lightcolor=ACCENT, darkcolor=ACCENT)
 
     def _build(self):
         header = ttk.Frame(self, padding=(22, 16, 22, 12))
@@ -278,7 +298,7 @@ class Application(tk.Tk):
         self.table_panel.pack(fill="both", expand=True)
         ttk.Label(self.table_panel, textvariable=self.filter_summary, style="Muted.TLabel",
                   wraplength=900).pack(anchor="w", pady=(5, 3))
-        ttk.Label(self.table_panel, text="Clicca una frequenza per il dettaglio già calcolato. L’analisi automatica continua.",
+        ttk.Label(self.table_panel, text="Clicca per misure e ricerca di audio, testo o video. Le acquisizioni restano in sequenza.",
                   style="Muted.TLabel", font=("Segoe UI", 9)).pack(anchor="w", pady=(0, 5))
         table_frame = ttk.Frame(self.table_panel, style="Panel.TFrame")
         table_frame.pack(fill="both", expand=True)
@@ -322,7 +342,14 @@ class Application(tk.Tk):
         self.json_button.pack(side="right")
         self.detail_title = tk.StringVar(value="Seleziona una frequenza dalla panoramica")
         ttk.Label(self.detail, textvariable=self.detail_title, style="Section.TLabel").pack(anchor="w", pady=5)
-        text_frame = ttk.Frame(self.detail, style="Panel.TFrame")
+        self.detail_tabs = ttk.Notebook(self.detail)
+        self.detail_tabs.pack(fill="both", expand=True)
+        self.content_panel = ContentPanel(self.detail_tabs, self._retry_content,
+                                          self._start_live, self._stop_live, self._set_live_volume)
+        self.measurements = ttk.Frame(self.detail_tabs, style="Panel.TFrame")
+        self.detail_tabs.add(self.content_panel, text="Contenuto")
+        self.detail_tabs.add(self.measurements, text="Misure e grafici")
+        text_frame = ttk.Frame(self.measurements, style="Panel.TFrame")
         text_frame.pack(fill="x", pady=(3, 8))
         self.detail_text = tk.Text(text_frame, height=8, wrap="word", bg=FIELD, fg=TEXT,
                                    relief="flat", padx=12, pady=10, font=("Segoe UI", 10),
@@ -339,7 +366,7 @@ class Application(tk.Tk):
         for ax in self.analysis_axes.flat:
             self._format_axis(ax, "", "")
         self.analysis_figure.tight_layout(pad=2)
-        self.analysis_canvas = FigureCanvasTkAgg(self.analysis_figure, master=self.detail)
+        self.analysis_canvas = FigureCanvasTkAgg(self.analysis_figure, master=self.measurements)
         self.analysis_canvas.get_tk_widget().pack(fill="both", expand=True)
 
     @staticmethod
@@ -448,6 +475,11 @@ class Application(tk.Tk):
         self.discovery_attempted = self.discovery_total = self.discovery_rejected = 0
         self.table.delete(*self.table.get_children())
         self.table_records.clear()
+        self.content_cache.clear()
+        self._discard_content_requests()
+        self.content_key = None
+        self.content_panel.set_live_available(False)
+        self.content_panel.reset("Seleziona una frequenza dopo la classificazione.", allow_retry=False)
         self.signal_count.set("0")
         self.pass_count.set(f"0 / {config.sweeps}")
         self.analysis_count.set("0 / —")
@@ -456,7 +488,7 @@ class Application(tk.Tk):
         self.json_button.configure(state="disabled")
         self.detail_title.set("Seleziona una frequenza dalla panoramica")
         self._set_detail_text("La tabella mostrerà solo analisi con una famiglia di modulazione stimata.\n"
-                              "Il clic aprirà il dettaglio di quei campioni, senza una nuova acquisizione.")
+                              "Il clic aprirà le misure memorizzate e cercherà contenuti in una breve nuova acquisizione.")
         for ax in self.analysis_axes.flat:
             ax.clear()
             self._format_axis(ax, "", "")
@@ -469,9 +501,12 @@ class Application(tk.Tk):
         self._format_axis(self.spectrum_ax, "Frequenza (MHz)", "Livello (dB)")
         self.spectrum_canvas.draw_idle()
         self._launch("discovery", lambda stop: discover(
-            config, capture_template, stop, lambda update: self.events.put(("discovery_update", update))))
+            config, capture_template, stop, lambda update: self.events.put(("discovery_update", update)),
+            service_requests=self._service_radio))
 
     def stop(self):
+        self.content_panel.stop()
+        self._stop_live()
         if self.busy:
             self.stop_event.set()
             self.status.set("Interruzione in corso…")
@@ -491,8 +526,10 @@ class Application(tk.Tk):
         if not selection:
             return
         record = self.table_records.get(selection[0])
-        if record is None or self.busy not in (None, "discovery"):
+        if record is None or self.busy not in (None, "discovery", "content", "radio"):
             return
+        if self.live_key is not None and self.live_key != id(record):
+            self._stop_live()
         self.analysis_record = record
         self.last_capture_config = record.capture_config
         self.analysis_scan_config = self.last_scan_config
@@ -500,11 +537,125 @@ class Application(tk.Tk):
         self.manual_frequency.set(f"{record.analysis.frequency_hz / 1e6:.6f}")
         self.manual_bandwidth.set(f"{record.capture_config.bandwidth_hint_hz / 1000:.1f}")
         self.detail_title.set(f"{record.analysis.frequency_hz / 1e6:.6f} MHz · "
-                              f"{'DEMO' if self.analysis_demo else 'HACKRF'} · dettaglio già acquisito")
+                              f"{'DEMO' if self.analysis_demo else 'HACKRF'} · misure RF memorizzate")
         self.notebook.select(self.detail)
         self._show_analysis(record.analysis)
+        self._update_live_available()
+        self.detail_tabs.select(self.content_panel)
+        self._request_content(record)
+
+    def _discard_content_requests(self):
+        try:
+            while True:
+                self.content_requests.get_nowait()
+        except queue.Empty:
+            pass
+
+    def _request_content(self, record, force=False):
+        key = id(record)
+        self.content_key = key
+        self._discard_content_requests()
+        if key in self.content_cache and not force:
+            self.content_cache.move_to_end(key)
+            self.content_panel.show(self.content_cache[key][1])
+            return
+        self.content_panel.reset("Ricerca del contenuto in attesa della prossima acquisizione libera…")
+        self.content_requests.put((key, record))
         if not self.busy:
-            self.status.set("Dettaglio dell’analisi memorizzata · nessuna nuova acquisizione.")
+            self._launch("content", self._service_radio)
+
+    def _retry_content(self):
+        if self.analysis_record is not None and self.busy in (None, "content", "discovery", "radio"):
+            self._request_content(self.analysis_record, force=True)
+
+    def _set_live_volume(self, value):
+        self.live_volume = max(0., min(1., float(value)))
+
+    def _live_mode(self):
+        record = self.analysis_record
+        if record is None:
+            return None
+        frequency = record.analysis.frequency_hz
+        family = record.modulation_family
+        if 87.5e6 <= frequency <= 108e6:
+            return "FM", 200_000., "FM larga" + (" · tentativo manuale" if family != "FM" else "")
+        if family == "AM":
+            return "AM", max(12_500., record.capture_config.bandwidth_hint_hz), "AM"
+        if family == "FM":
+            bandwidth = max(12_500., record.capture_config.bandwidth_hint_hz)
+            return "FM", bandwidth, "FM larga" if bandwidth >= 80_000 else "FM stretta"
+        return None
+
+    def _update_live_available(self):
+        mode = self._live_mode()
+        self.content_panel.set_live_available(mode is not None, mode[2] if mode else "")
+
+    def _start_live(self):
+        mode = self._live_mode()
+        if mode is None or self.live_state in ("pending", "playing", "stopping"):
+            return
+        if self.busy not in (None, "discovery", "content", "radio"):
+            self.content_panel.set_live_state("idle", "Attendi la fine dell’analisi.")
+            return
+        record = self.analysis_record
+        family, bandwidth, description = mode
+        config = replace(record.capture_config, frequency_hz=record.analysis.frequency_hz,
+                         sample_rate=8_000_000, bandwidth_hint_hz=bandwidth)
+        self.content_panel.stop()
+        self._discard_content_requests()
+        self.live_token += 1
+        self.live_key = id(record)
+        self.live_stop_event = threading.Event()
+        with self.live_lock:
+            self.live_request = (self.live_token, config, family, self.live_stop_event)
+        self.live_state = "pending"
+        self.content_panel.set_live_state("pending", f"Attendo il ricevitore · {config.frequency_hz / 1e6:.6f} MHz · {description}")
+        if not self.busy:
+            self._launch("radio", self._service_radio)
+
+    def _stop_live(self):
+        self.live_stop_event.set()
+        if self.live_state in ("pending", "playing"):
+            self.live_state = "stopping"
+            self.content_panel.set_live_state("stopping", "Arresto ascolto e rilascio del ricevitore…")
+
+    def _service_radio(self, stop):
+        """One radio owner: finish a capture, stream until Stop, then resume survey."""
+        with self.live_lock:
+            request, self.live_request = self.live_request, None
+        if request is not None:
+            token, config, family, live_stop = request
+            stats, error = None, ""
+            if not stop.is_set() and not live_stop.is_set():
+                try:
+                    stats = run_live(config, family, live_stop,
+                                     lambda update: self.events.put(("live_update", (token, update))),
+                                     lambda: self.live_volume)
+                except Exception as exc:
+                    # run_live returns normally on Stop. A raised exception,
+                    # including cleanup failure, remains an actual error.
+                    error = str(exc)
+            self.events.put(("live_finished", (token, stats, error)))
+        if not stop.is_set():
+            self._service_content(stop)
+
+    def _service_content(self, stop):
+        """Called only by the single radio worker, between candidate captures."""
+        request = None
+        try:
+            while True:
+                request = self.content_requests.get_nowait()
+        except queue.Empty:
+            pass
+        if request is None or stop.is_set():
+            return
+        key, record = request
+        self.events.put(("content_started", key))
+        try:
+            result = inspect_content(record, stop)
+        except Exception as exc:
+            result = ContentResult(record.analysis.frequency_hz, record.capture_config.demo, error=str(exc))
+        self.events.put(("content_ready", (key, record, result)))
 
     def analyze_manual(self):
         try:
@@ -531,7 +682,7 @@ class Application(tk.Tk):
                                            "sample_rate", "duration_s")):
             return
         try:
-            cfg = self._capture_config(frequency, bandwidth, demo)
+            cfg = analysis_capture_config(self._capture_config(frequency, bandwidth, demo))
         except ValueError as exc:
             messagebox.showerror("Parametri analisi", str(exc), parent=self)
             return
@@ -539,9 +690,13 @@ class Application(tk.Tk):
         self.analysis_scan_config = scan_config
         self.analysis_result = None
         self.analysis_record = None
+        self.content_key = None
+        self.content_panel.set_live_available(False)
+        self.content_panel.reset("Attendo la stima della modulazione…", allow_retry=False)
         self.analysis_demo = demo
         self.json_button.configure(state="disabled")
         self.notebook.select(self.detail)
+        self.detail_tabs.select(self.content_panel)
         self.detail_title.set(f"{frequency / 1e6:.6f} MHz · {'DEMO SINTETICA' if demo else 'HACKRF / RICEZIONE'}")
         self._set_detail_text("Acquisizione campioni IQ e analisi in corso…")
         for ax in self.analysis_axes.flat:
@@ -556,8 +711,9 @@ class Application(tk.Tk):
             if stop.is_set():
                 return None
             self.events.put(("analysis_status", "Campioni acquisiti. Analisi della modulazione…"))
-            result = analyze(capture, bandwidth_hint_hz=cfg.bandwidth_hint_hz)
-            return None if stop.is_set() else result
+            result, used_config = analyze_with_gain_retry(capture, cfg, stop, analyze,
+                lambda message: self.events.put(("analysis_status", message)))
+            return None if stop.is_set() else (result, used_config)
         self._launch("analysis", task)
 
     def _poll(self):
@@ -607,7 +763,16 @@ class Application(tk.Tk):
                         self.filter_summary.set(self.filter_summary.get() + f" · {len(payload.errors)} errori di analisi")
                 elif kind == "analysis":
                     if payload is not None:
+                        payload, self.last_capture_config = payload
                         self._show_analysis(payload)
+                        record = ClassifiedSignal(
+                            candidate=Candidate(
+                                payload.frequency_hz, max(payload.occupied_bandwidth_hz, 1.), 0., 0., payload.snr_db),
+                            analysis=payload, capture_config=self.last_capture_config,
+                            analyzed_at=datetime.now(timezone.utc).isoformat(timespec="seconds"))
+                        self.analysis_record = record
+                        self._update_live_available()
+                        self._request_content(record)
                         self.status.set("Analisi completata. La modulazione resta una stima; cifratura non determinabile.")
                         self.progress["value"] = 100
                     else:
@@ -616,6 +781,39 @@ class Application(tk.Tk):
                 elif kind == "analysis_status":
                     self.status.set(payload)
                     self.progress["value"] = 60
+                elif kind == "content_started":
+                    if payload == self.content_key:
+                        self.content_panel.status.set("Acquisizione e ricerca di contenuti decodificabili…")
+                elif kind == "content_ready":
+                    key, record, result = payload
+                    if not result.cancelled:
+                        self.content_cache[key] = (record, result)
+                        self.content_cache.move_to_end(key)
+                        while len(self.content_cache) > 8:
+                            self.content_cache.popitem(last=False)
+                    if key == self.content_key:
+                        self.content_panel.show(result)
+                elif kind == "live_update":
+                    token, update = payload
+                    if token == self.live_token and self.live_state != "stopping":
+                        state = update.get("state", "playing")
+                        if state in ("starting", "playing"):
+                            self.live_state = "pending" if state == "starting" else "playing"
+                            self.live_stats = update
+                            self.content_panel.set_live_state(self.live_state, update.get("message", "Ascolto in corso…"))
+                            if self.live_state == "playing":
+                                self.status.set("Ascolto live · Ferma ascolto per riprendere l’analisi automatica."
+                                                if self.busy == "discovery" else "Ascolto live in corso.")
+                elif kind == "live_finished":
+                    token, stats, error = payload
+                    if token == self.live_token:
+                        self.live_key = None
+                        self.live_stats = stats
+                        self.live_state = "error" if error else "idle"
+                        self.content_panel.set_live_state(self.live_state,
+                            "Ascolto non disponibile: " + error if error else "Ascolto fermato · ricevitore rilasciato")
+                        if self.busy != "discovery":
+                            self.status.set("Ascolto non disponibile: " + error if error else "Ascolto fermato · ricevitore rilasciato.")
                 elif kind == "device":
                     self.status.set("Verifica HackRF completata.")
                     messagebox.showinfo("Ricevitore HackRF", payload, parent=self)
@@ -632,6 +830,21 @@ class Application(tk.Tk):
                 elif kind == "finished":
                     self.busy = None
                     self._busy_controls(False)
+                    if self.stop_event.is_set():
+                        self._discard_content_requests()
+                        with self.live_lock:
+                            self.live_request = None
+                        self.live_key = None
+                        self.live_state = "idle"
+                        self.content_panel.set_live_state("idle", "Ascolto fermato")
+                        if self.content_key is not None and self.content_panel.result is None:
+                            self.content_panel.show(ContentResult(
+                                self.analysis_record.analysis.frequency_hz,
+                                self.analysis_record.capture_config.demo, cancelled=True))
+                        elif payload == "analysis" and self.analysis_result is None:
+                            self.content_panel.reset("Analisi interrotta.", allow_retry=False)
+                    elif self.live_request is not None or not self.content_requests.empty():
+                        self._launch("radio", self._service_radio)
         except queue.Empty:
             pass
         if self.winfo_exists():
@@ -741,13 +954,16 @@ class Application(tk.Tk):
                 export_analysis(path, self.analysis_result, self.analysis_demo, self.analysis_scan_config,
                                 self.last_capture_config,
                                 modulation_family=self.analysis_record.modulation_family if self.analysis_record else None,
-                                analyzed_at=self.analysis_record.analyzed_at if self.analysis_record else None)
+                                analyzed_at=self.analysis_record.analyzed_at if self.analysis_record else None,
+                                content=self.content_panel.result.summary() if self.content_panel.result else None)
                 self.status.set("Report di analisi esportato.")
             except OSError as exc:
                 messagebox.showerror("Esportazione", str(exc), parent=self)
 
     def _close(self):
         self.closing = True
+        self.live_stop_event.set()
+        self.content_panel.stop()
         if self.busy:
             self.stop_event.set()
             self.status.set("Chiusura: attendo il rilascio del ricevitore…")
@@ -757,6 +973,10 @@ class Application(tk.Tk):
             self.destroy()
 
     def destroy(self):
+        if hasattr(self, "live_stop_event"):
+            self.live_stop_event.set()
+        if hasattr(self, "content_panel"):
+            self.content_panel.close()
         if getattr(self, "poll_id", None):
             self.after_cancel(self.poll_id)
             self.poll_id = None
