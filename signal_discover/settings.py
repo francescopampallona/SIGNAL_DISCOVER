@@ -17,12 +17,12 @@ DEFAULTS = {
     "lna_gain": 16, "vga_gain": 20, "sample_rate": 8, "duration_s": .25,
 }
 _RANGES = {
-    "start_mhz": (1, 5999), "end_mhz": (2, 6000), "bin_khz": (2.445, 5000),
+    "start_mhz": (1, 6000), "end_mhz": (1, 6000), "bin_khz": (2.445, 5000),
     "sweeps": (1, 100), "threshold_db": (3, 60), "min_hits": (1, 100),
     "lna_gain": (0, 40), "vga_gain": (0, 62), "sample_rate": (8, 20),
     "duration_s": (.05, 2),
 }
-_INTEGER_KEYS = {"start_mhz", "end_mhz", "sweeps", "min_hits", "lna_gain", "vga_gain"}
+_INTEGER_KEYS = {"sweeps", "min_hits", "lna_gain", "vga_gain"}
 
 
 def _parse_value(key, value):

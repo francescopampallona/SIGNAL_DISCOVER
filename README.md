@@ -84,6 +84,79 @@ L'analisi automatica non applica un limite nascosto al numero di candidati. Su t
 
 Il guadagno LNA è configurabile da 0 a 40 dB a passi di 8; il VGA da 0 a 62 dB a passi di 2. Un guadagno troppo alto può saturare il ricevitore e produrre falsi segnali. L'amplificatore RF e l'alimentazione della porta antenna sono mantenuti disattivati. I comandi emessi dall'applicazione sono esclusivamente di ricezione.
 
+### Radio DAB+ e TV digitale
+
+La scheda **03 Radio e TV digitali** cerca i multiplex e legge i programmi trasmessi, indipendentemente dal filtro delle modulazioni della scansione analogica. Dopo un aggiornamento del programma, riavvia la finestra per vedere la nuova scheda.
+
+1. Disattiva **Modalità demo**, apri la scheda digitale e scegli il profilo. Il profilo iniziale **Rai · Caltagirone (radio e TV)** cerca DAB+ **7C, 192,352 MHz** e **6D, 187,072 MHz**, quindi TV **27, 522 MHz**, **37, 602 MHz** e **40, 626 MHz**. Il 6D è un'alternativa della Sicilia occidentale; i tre canali TV sono quelli previsti da Monte Lauro. Sono frequenze da provare, non una garanzia di copertura nel punto di ricezione.
+2. Premi **Cerca multiplex e programmi**. Ogni canale richiede circa 12 secondi, oppure meno se il decoder legge subito i servizi. La tabella mostra anche i tentativi senza aggancio. Il nome del multiplex e i programmi provengono dalle tabelle ricevute con controllo d'integrità: i nomi Rai attesi non vengono inseriti come risultati.
+3. Seleziona un multiplex e un **Programma**, poi **Avvia ricezione**. Il DAB/DAB+ viene riprodotto continuamente sull'uscita audio predefinita, con nome e testo **DLS** quando disponibili. Per i programmi TV l'audio e il video compaiono nella stessa scheda. Il video viene ridimensionato a un massimo di **640 × 360, 12 fotogrammi/s**; l'uscita audio è stereo a 48 kHz. Il cursore regola il volume; **Ferma** chiude ricezione e riproduzione.
+4. Per estendere la ricerca scegli **DAB+ · tutti i blocchi VHF** oppure **TV · tutti i canali UHF (21–48)**. Le ricerche complete richiedono diversi minuti e si possono interrompere. La scansione usa i guadagni LNA/VGA della barra laterale; estremi, soglia e bin della scansione analogica non limitano questi profili digitali.
+
+La selezione di un programma richiede un servizio realmente identificato. La modalità demo mostra soltanto forme d'onda OFDM sintetiche e non contiene programmi riproducibili. Le operazioni digitali, quelle analogiche e l'ascolto FM condividono la stessa gestione esclusiva di HackRF. Non sono utilizzati streaming Internet per sostituire una mancata ricezione via antenna.
+
+Su Windows sono installati localmente **welle-cli 2.2** per DAB/DAB+ e **DecDVB-T 0.5.2** per DVB-T/T2, con download ufficiali e SHA256 registrati. FFmpeg, già presente su questo PC, converte i flussi ricevuti in audio/video per l'interfaccia. Per reinstallare i decoder:
+
+```powershell
+.venv\Scripts\python tools\install_digital_decoders.py --dab
+.venv\Scripts\python tools\install_decdvbt.py
+```
+
+L'estrazione del pacchetto DAB richiede 7-Zip. Il programma non modifica driver, firmware o PATH di sistema. `welle-cli` 2.2 è l'ultima CLI ufficiale distribuita per Windows: durante una sessione DAB apre un server HTTP temporaneo su una porta assegnata automaticamente. La versione originale ascolta su tutte le interfacce; l'app usa esclusivamente `127.0.0.1` e non crea eccezioni al firewall. Alla fine della sessione il server viene chiuso. I decoder sono processi locali; non richiedono account.
+
+La TV usa un file temporaneo sparse NTFS: i blocchi consumati vengono liberati e il file viene eliminato a fine ricezione. L'arretrato è limitato; i buffer audio/video non crescono con la durata dell'ascolto. Il decoder DVB-T2 seleziona il primo PLP dati: altri PLP e particolari configurazioni di trasmissione possono richiedere supporto aggiuntivo. Un programma che segnala accesso condizionato non viene riprodotto; il flag trasmesso non equivale a un'analisi crittografica del contenuto. Vedi anche [documentazione del decoder TV](tools/TV_RUNTIME.md).
+
+**Verifiche:** la catena DVB-T/T2 è stata provata con IQ sintetici e tabelle CRC valide; la prova completa DVB-T2 → TS → player ha prodotto 74 fotogrammi e 5,9 secondi di audio, senza perdita di pacchetti. Questi sono test offline. La prova via antenna sui tre canali TV, 12 secondi per canale con LNA/VGA 16/16 e 32/16, ha ricevuto IQ ma **non ha decodificato programmi** con la telescopica corta attuale. I rapporti sono in `verification/tv_rx_16_16.json` e `verification/tv_rx_32_16.json`. Per ripetere la ricerca reale senza cambiare le preferenze:
+
+```powershell
+.venv\Scripts\python tools\verify_digital.py --family all --lna 32 --vga 16
+```
+
+Sono disponibili `--family dab`, `tv`, `all`, `--seconds 1..30` e `--output`. Antenna, posizione, guadagno e qualità del segnale determinano l'aggancio: vedere energia RF non basta a decodificare un multiplex.
+
+La prova DAB reale ha acquisito circa **374 milioni di campioni** sui blocchi 7C/6D con LNA/VGA 32/16 e, sul 7C, anche 32/32, senza servizi FIC agganciati (`verification/dab_real_probe.json`). Due prove non hanno perso blocchi IQ; quella sul 6D ne ha persi sette. Una successiva scansione 174–240 MHz ha selezionato i candidati energetici 11D, 6D e 10C: le tre acquisizioni da 12 secondi non hanno perso blocchi, ma non hanno identificato servizi (`verification/dab_band_energy_probe.json`).
+
+La verifica offline con il [campione IQ BBC National DAB pubblicato da SDRangel](https://www.sdrangel.org/iq-files/) ha identificato **12 servizi** e decodificato **2 secondi di audio stereo BBC Radio 1**, 96.000 frame a 48 kHz, tramite welle-cli e FFmpeg (`verification/dab_public_result.json`). Questo campione usa **DAB classico MP2**: valida il percorso completo audio del decoder, ma non costituisce una ricezione locale né una prova positiva HE-AAC/DAB+. Sono stati verificati anche quattro servizi FIC sintetici, il ponte IQ e l'arresto. L'audio della fixture OnAir è risultato incompatibile anche con la lettura diretta di welle-cli e non è stato usato come prova positiva. La ricezione di programmi Rai via antenna resta da verificare con un segnale sufficiente.
+
+### Bande AM: onde medie e onde corte
+
+Nel menu **SCANSIONE** sono disponibili questi profili, con bin FFT da **3 kHz**:
+
+| Profilo | Intervallo scandito |
+| --- | --- |
+| **AM · onde medie (parziale)** | **1–1,6065 MHz** (1000–1606,5 kHz) |
+| **AM · onde corte 49 m** | **5,9–6,2 MHz** |
+| **AM · onde corte 31 m** | **9,4–9,9 MHz** |
+
+La selezione imposta gli estremi e la risoluzione; conserva guadagni, soglia e numero di passate scelti dall'utente. Tornare a FM o allo spettro completo ripristina bin da 100 kHz. Gli estremi accettano ora anche MHz decimali, con il punto nei campi numerici, e sono salvati nelle preferenze. Modificare manualmente gli estremi aggiorna il menu a **Intervallo personalizzato** quando non coincidono con un profilo.
+
+AM è una modulazione, non una singola banda: questi profili selezionano zone di radiodiffusione e **non forzano l'etichetta AM**. L'analisi riserva almeno ±6 kHz attorno al picco per non perdere le bande laterali quando la scansione rileva una portante in un solo bin. Rimangono possibili classificazioni diverse o nessun risultato. I tre profili hanno anche segnali sintetici in modalità demo, esplicitamente distinti dalle ricezioni reali.
+
+La porzione inferiore delle onde medie è esclusa perché [HackRF One è dichiarato da 1 MHz](https://hackrf.readthedocs.io/en/stable/hackrf_one.html). La parte sotto 1 MHz richiede una soluzione diversa, per esempio un convertitore esterno e il relativo supporto software, che questa app non configura. Le [bande di radiodiffusione ITU](https://www.itu.int/en/ITU-R/terrestrial/broadcast/Pages/bands.aspx) comprendono anche le due finestre HF offerte qui.
+
+Una telescopica corta adatta alle VHF può funzionare sulle FM e ricevere molto debolmente in onde medie/corte: l'antenna deve essere adatta alla banda cercata. Se si usa l'ANT500, [il produttore la specifica per 75 MHz–1 GHz](https://greatscottgadgets.com/ant500/), non per questi profili AM. Inoltre [Rai ha cessato le trasmissioni in onde medie l'11 settembre 2022](https://www.rainews.it/tgr/lombardia/video/2022/09/lom-addio-segnale-Am-692d7d4f-0ac2-4b66-884a-a677b4fd3e3e.html): la presenza di stazioni AM locali non è garantita. Antenna, rumore, propagazione e orario restano determinanti.
+
+### Verifica dei profili AM
+
+La scansione reale è stata provata con la telescopica corta indicata dall'utente, tre passate, soglia 10 dB e almeno una presenza. Tutte le scansioni e le successive acquisizioni sono terminate senza errori:
+
+| Banda | LNA / VGA | Bin restituiti | Candidati analizzati | Classificazioni conservate |
+| --- | --- | --- | --- | --- |
+| Onde medie, 1–1,6065 MHz | 16 / 16 dB | 202 | 25 | 0 |
+| Onde medie, 1–1,6065 MHz | 32 / 32 dB | 202 | 27 | 0 |
+| Onde corte 49 m, 5,9–6,2 MHz | 32 / 32 dB | 100 | 17 | 0 |
+
+Queste prove verificano la scansione entro i nuovi estremi precisi, **non una ricezione AM riuscita**. Un candidato energetico non è necessariamente una stazione, e l'elenco resta vuoto se la classificazione non trova evidenze sufficienti. I rapporti sono `verification/am_mw_16_16.json`, `am_mw_32_32.json` e `am_49m_32_32.json`. Il profilo 31 m è coperto dai test sintetici, senza una prova hardware in questa sessione.
+
+Per ripetere la verifica senza riproduzione audio e senza cambiare le preferenze:
+
+```powershell
+.venv\Scripts\python tools\verify_am.py --band mw
+.venv\Scripts\python tools\verify_am.py --band 49m --lna 32 --vga 32
+```
+
+Sono disponibili `--band mw`, `49m`, `31m`; guadagni e altri parametri vengono letti dalle preferenze se non specificati. Ogni prova ha un limite di due minuti e salva JSON e CSV in `verification`.
+
 ### Ascolto in tempo reale
 
 **Avvia ascolto live** riceve e demodula continuamente il segnale selezionato a **48 kHz**. Per la **FM larga** l'uscita ha due canali: il decoder separa sinistra e destra quando aggancia il pilota stereo e torna al mono, uguale sui due canali, quando il pilota non è disponibile. AM e FM stretta rimangono mono. L'audio prosegue fino a **Ferma ascolto**, al cambio della riga selezionata, alla chiusura dell'app o a un errore del dispositivo. Cambiare riga arresta l'ascolto precedente; per ascoltare la nuova frequenza premi nuovamente il pulsante di avvio. Il cursore **Volume**, inizialmente al 25%, agisce sul flusso live senza riavviare la ricezione.
@@ -122,7 +195,7 @@ Nelle brevi anteprime l'audio FM di banda larga è mono, con de-enfasi a 50 µs.
 
 Il programma mantiene in memoria **fino a otto anteprime recenti**. Riaprire un contenuto ancora presente nella cache riutilizza l'anteprima e non occupa la radio. **Riprova contenuto** richiede una nuova acquisizione, utile se il segnale era intermittente. Se selezioni rapidamente più frequenze, la richiesta in attesa più recente sostituisce le precedenti, mentre l'acquisizione eventualmente già iniziata viene completata. Una nuova scansione svuota questa cache. Le misure RF e il contenuto possono quindi riferirsi a istanti diversi: un segnale può cambiare o sparire tra le due acquisizioni.
 
-Non sono implementati decodificatori generici per DMR, DVB-T, ATSC, Wi-Fi o flussi multimediali digitali. Un risultato **contenuto non determinabile** può dipendere da un formato non supportato, una cattura insufficiente, una stima di modulazione errata o scarsa qualità del segnale; non dimostra che il contenuto sia cifrato. La verifica dei frame AX.25 conferma la struttura e l'integrità del pacchetto ricevuto, non l'identità del mittente.
+Non sono implementati decodificatori generici per DMR, ATSC, Wi-Fi o flussi multimediali digitali arbitrari. DAB/DAB+ e DVB-T/T2 hanno una ricerca e una ricezione dedicate nella scheda digitale, descritte sopra. Un risultato **contenuto non determinabile** può dipendere da un formato non supportato, una cattura insufficiente, una stima di modulazione errata o scarsa qualità del segnale; non dimostra che il contenuto sia cifrato. La verifica dei frame AX.25 conferma la struttura e l'integrità del pacchetto ricevuto, non l'identità del mittente.
 
 ## Interpretazione dei risultati
 

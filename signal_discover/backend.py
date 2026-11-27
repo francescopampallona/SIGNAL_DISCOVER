@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import csv
 from datetime import datetime, timezone
+import math
 import os
 from pathlib import Path
 import queue
@@ -201,8 +202,11 @@ def _stderr_text(stream) -> str:
 
 def _hardware_pass(config: ScanConfig, stop: threading.Event, progress: Callable[[float], None]):
     executable = find_tool("hackrf_sweep", config.tools_dir)
+    # hackrf_sweep's parse_u32_range accepts integer MHz only. Enclose the
+    # requested interval, then retain only its exact bin centres below.
+    sweep_range = f"{math.floor(config.start_mhz)}:{math.ceil(config.end_mhz)}"
     command = [
-        executable, "-f", f"{config.start_mhz}:{config.end_mhz}", "-w", str(config.bin_width_hz),
+        executable, "-f", sweep_range, "-w", str(config.bin_width_hz),
         "-l", str(config.lna_gain), "-g", str(config.vga_gain), "-a", "0", "-p", "0", "-1",
     ] + _serial_args(config.serial)
     messages = queue.Queue()
@@ -282,7 +286,10 @@ def _hardware_pass(config: ScanConfig, stop: threading.Event, progress: Callable
 
 # Centre, occupied width, height above noise, demonstration waveform.
 DEMO_SIGNALS = (
+    (1_200_000.0, 8_000.0, 27.0, "AM"),
+    (6_050_000.0, 8_000.0, 27.0, "AM"),
     (7_100_000.0, 8_000.0, 27.0, "AM"),
+    (9_650_000.0, 8_000.0, 27.0, "AM"),
     (27_125_000.0, 10_000.0, 30.0, "AM"),
     (100_100_000.0, 180_000.0, 36.0, "FM"),
     (104_600_000.0, 160_000.0, 30.0, "FM"),

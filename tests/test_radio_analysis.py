@@ -4,8 +4,11 @@ import threading
 import unittest
 from unittest.mock import Mock, patch
 
-from signal_discover.radio_analysis import analysis_capture_config, analyze_with_gain_retry
-from signal_discover.models import CaptureConfig
+import numpy as np
+
+from signal_discover.analysis import analyze
+from signal_discover.radio_analysis import analysis_capture_config, analyze_with_gain_retry, broadcast_am_band
+from signal_discover.models import Capture, CaptureConfig
 
 
 def result(snr=4, peak=.07, clipped=0, modulation="Non determinata"):
@@ -36,6 +39,40 @@ class RadioAnalysisTests(unittest.TestCase):
         self.assertEqual(self.config.lna_gain, 16)
         capture.assert_called_once_with(config, self.stop)
         self.assertTrue(actual.notes)
+
+    def test_am_profiles_preserve_sidebands_and_leave_other_bands_unchanged(self):
+        for frequency in (1.2e6, 6.1e6, 9.6e6):
+            original = replace(self.config, frequency_hz=frequency, bandwidth_hint_hz=3000)
+            adjusted = analysis_capture_config(original)
+            self.assertTrue(broadcast_am_band(frequency))
+            self.assertEqual(adjusted.bandwidth_hint_hz, 6000)
+            self.assertEqual(original.bandwidth_hint_hz, 3000)
+            wide = replace(original, bandwidth_hint_hz=20000)
+            self.assertEqual(analysis_capture_config(wide).bandwidth_hint_hz, 20000)
+        for frequency in (999999, 1.7e6, 7.1e6, 145e6):
+            original = replace(self.config, frequency_hz=frequency, bandwidth_hint_hz=3000)
+            self.assertFalse(broadcast_am_band(frequency))
+            self.assertIs(analysis_capture_config(original), original)
+
+    def test_narrow_sweep_peak_does_not_turn_am_with_4khz_audio_into_cw(self):
+        rate = 8_000_000
+        time = np.arange(800_000) / rate
+        carrier = np.exp(-2j * np.pi * 2_000_000 * time)
+        config = analysis_capture_config(replace(self.config, frequency_hz=1.2e6, bandwidth_hint_hz=3000))
+        rng = np.random.default_rng(52)
+        noise = .005 * (rng.normal(size=time.size) + 1j * rng.normal(size=time.size))
+        tone = .6 * np.cos(2 * np.pi * 4000 * time)
+        for audio, adjacent, expected in (
+                (tone, 0, "AM possibile"),
+                (tone, .5 * np.exp(2j * np.pi * 9000 * time), "AM possibile"),
+                (np.zeros(time.size), 0, "Portante / CW possibile")):
+            waveform = ((.3 * (1 + audio) + adjacent) * carrier + noise).astype(np.complex64)
+            capture = Capture(waveform, rate, 3.2e6, 1.2e6)
+            measured = analyze(capture, config.bandwidth_hint_hz)
+            self.assertEqual(measured.modulation, expected)
+            if expected == "AM possibile":
+                self.assertGreater(measured.occupied_bandwidth_hz, 7900)
+                self.assertLess(abs(measured.frequency_hz - 1.2e6), 100)
 
     def test_pilot_evidence_keeps_retry_even_with_conservative_snr_estimate(self):
         first, second = result(snr=12), result(snr=8, modulation="FM broadcast stereo (pilota 19 kHz rilevato)")

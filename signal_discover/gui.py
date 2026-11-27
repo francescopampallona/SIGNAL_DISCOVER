@@ -18,11 +18,14 @@ from .analysis import analyze
 from .discovery import ClassifiedSignal, DiscoveryResult, discover
 from .content import ContentResult, inspect_content
 from .content_view import ContentPanel
+from . import digital_broadcast
+from .digital_view import DigitalPanel
 from .live_audio import run_live
 from .radio_analysis import analysis_capture_config, analyze_with_gain_retry
 from .models import Candidate, CaptureConfig, ScanConfig, ScanResult
 from .reports import export_analysis, export_csv
 from .settings import DEFAULT_PATH, equivalent_setting, load_settings, patch_settings
+from .scan_bands import BANDS
 
 
 BG = "#101827"
@@ -85,6 +88,8 @@ class Application(tk.Tk):
         self.live_volume = .25
         self.live_stats = None
         self.radio_metadata = {}
+        self.digital_frames = queue.Queue(maxsize=1)
+        self.digital_volume = .25
         self.demo = tk.BooleanVar(value=demo)
         self.status = tk.StringVar(value="Pronto. Avvia una scansione oppure attiva la demo.")
         self.source_text = tk.StringVar()
@@ -98,6 +103,9 @@ class Application(tk.Tk):
         for key, value in self.saved_settings.items():
             if key in self.inputs:
                 self.inputs[key].set(str(value))
+        for key in ("start_mhz", "end_mhz"):
+            self.inputs[key].trace_add("write", self._sync_band)
+        self._sync_band()
         self.tools_label.configure(text=self.inputs["tools_dir"].get() or "Ricerca nel PATH")
         if settings_warning:
             self.status.set(settings_warning)
@@ -205,6 +213,9 @@ class Application(tk.Tk):
         self.notebook.add(self.detail, text="02  Analisi frequenza")
         self._overview()
         self._detail()
+        self.digital_panel = DigitalPanel(self.notebook, self._search_digital,
+            self._receive_digital, self.stop, self._digital_volume_changed)
+        self.notebook.add(self.digital_panel, text="03  Radio e TV digitali")
         footer = ttk.Frame(self, padding=(20, 10, 20, 10))
         footer.pack(side="bottom", fill="x", before=body)
         self.progress = ttk.Progressbar(footer, maximum=100, length=170)
@@ -244,14 +255,16 @@ class Application(tk.Tk):
         self.serial_entry.pack(fill="x")
         ttk.Separator(parent).pack(fill="x", pady=10)
         ttk.Label(parent, text="SCANSIONE", style="Section.TLabel").pack(anchor="w")
-        presets = ttk.Combobox(parent, state="readonly", values=("Intero spettro · 1–6000 MHz",
-                               "Banda · 88–108 MHz", "Banda · 430–440 MHz", "Banda · 2400–2500 MHz"))
-        presets.current(0)
-        presets.pack(fill="x", pady=7)
-        presets.bind("<<ComboboxSelected>>", lambda _e: self._preset(presets.current()))
+        self.band_selector = ttk.Combobox(parent, state="readonly", values=tuple(band.name for band in BANDS))
+        self.band_selector.current(0)
+        self.band_selector.pack(fill="x", pady=7)
+        self.band_selector.bind("<<ComboboxSelected>>", lambda _e: self._preset(self.band_selector.current()))
+        self.band_note = tk.StringVar(value=BANDS[0].description)
+        ttk.Label(parent, textvariable=self.band_note, style="Muted.TLabel", wraplength=230,
+                  font=("Segoe UI", 9)).pack(anchor="w", pady=(0, 7))
         self._field(parent, "Da (MHz)", "start_mhz", 1)
         self._field(parent, "A (MHz)", "end_mhz", 6000)
-        self._field(parent, "Bin FFT (kHz)", "bin_khz", 100, ("10", "25", "50", "100", "250", "500", "1000"))
+        self._field(parent, "Bin FFT (kHz)", "bin_khz", 100, ("2.5", "3", "5", "10", "25", "50", "100", "250", "500", "1000"))
         self._field(parent, "Passate", "sweeps", 3)
         self._field(parent, "Soglia (dB)", "threshold_db", 10)
         self._field(parent, "Presenze minime", "min_hits", 1)
@@ -419,13 +432,30 @@ class Application(tk.Tk):
         return True
 
     def _preset(self, index):
-        start, end = ((1, 6000), (88, 108), (430, 440), (2400, 2500))[index]
-        self.inputs["start_mhz"].set(str(start))
-        self.inputs["end_mhz"].set(str(end))
+        if not 0 <= index < len(BANDS):
+            return
+        band = BANDS[index]
+        self.inputs["start_mhz"].set(f"{band.start_mhz:g}")
+        self.inputs["end_mhz"].set(f"{band.end_mhz:g}")
+        self.inputs["bin_khz"].set(f"{band.bin_khz:g}")
+        self._sync_band()
+
+    def _sync_band(self, *_args):
+        try:
+            start, end = (float(self.inputs[key].get()) for key in ("start_mhz", "end_mhz"))
+        except ValueError:
+            start = end = math.nan
+        for index, band in enumerate(BANDS):
+            if math.isclose(start, band.start_mhz, abs_tol=1e-9) and math.isclose(end, band.end_mhz, abs_tol=1e-9):
+                self.band_selector.current(index)
+                self.band_note.set(band.description)
+                return
+        self.band_selector.set("Intervallo personalizzato")
+        self.band_note.set("Frequenze in MHz, anche decimali (es. 1.6065). Campo supportato: 1–6000 MHz.")
 
     def _scan_config(self):
         values = self.inputs
-        cfg = ScanConfig(start_mhz=int(values["start_mhz"].get()), end_mhz=int(values["end_mhz"].get()),
+        cfg = ScanConfig(start_mhz=float(values["start_mhz"].get()), end_mhz=float(values["end_mhz"].get()),
                          bin_width_hz=int(float(values["bin_khz"].get()) * 1000),
                          sweeps=int(values["sweeps"].get()), threshold_db=float(values["threshold_db"].get()),
                          min_hits=int(values["min_hits"].get()), lna_gain=int(values["lna_gain"].get()),
@@ -458,6 +488,67 @@ class Application(tk.Tk):
                        self.path_button, self.serial_entry, self.save_settings_button):
             widget.configure(state=state)
         self.stop_button.configure(state="normal" if busy else "disabled")
+        self.digital_panel.set_busy(busy, self.busy in ("digital_search", "digital_receive"))
+
+    def _digital_volume_changed(self, volume):
+        self.digital_volume = max(0., min(1., volume))
+
+    def _digital_frame(self, frame):
+        # Latest frame wins; long reception must not grow the Tk event queue.
+        try:
+            self.digital_frames.get_nowait()
+        except queue.Empty:
+            pass
+        try:
+            self.digital_frames.put_nowait(frame)
+        except queue.Full:
+            pass
+
+    def _prepare_digital(self):
+        self.content_panel.stop()
+        self._discard_content_requests()
+        self._stop_live()
+        self.digital_panel.clear_video()
+        while not self.digital_frames.empty():
+            try:
+                self.digital_frames.get_nowait()
+            except queue.Empty:
+                break
+        self.notebook.select(self.digital_panel)
+
+    def _search_digital(self, profile):
+        if self.busy:
+            return
+        try:
+            config = self._capture_config(192352000., 1536000., self.demo.get())
+        except ValueError as exc:
+            messagebox.showerror("Ricezione digitale", str(exc), parent=self)
+            return
+        self._prepare_digital()
+        self.digital_panel.clear()
+        self.digital_panel.status.set("Ricerca multiplex e lettura dei programmi trasmessi…")
+        self.status.set("Ricerca digitale in corso · Ferma per interrompere.")
+        self.progress["value"] = 0
+        self._launch("digital_search", lambda stop: digital_broadcast.search(profile, config, stop,
+            lambda row: self.events.put(("digital_result", row))))
+
+    def _receive_digital(self, result, service):
+        if self.busy:
+            return
+        if self.demo.get() != result.get("demo", False):
+            self.digital_panel.status.set("La modalità è cambiata: ripeti la ricerca prima di avviare la ricezione.")
+            return
+        try:
+            config = self._capture_config(result["frequency_hz"], 1536000., result.get("demo", False))
+        except ValueError as exc:
+            messagebox.showerror("Ricezione digitale", str(exc), parent=self)
+            return
+        self._prepare_digital()
+        self.digital_panel.status.set(f"Sintonizzazione di {service.get('label') or service['id']}…")
+        self.status.set("Ricezione digitale in avvio…")
+        self._launch("digital_receive", lambda stop: digital_broadcast.receive(result, service, config, stop,
+            lambda update: self.events.put(("digital_update", update)), self._digital_frame,
+            lambda: self.digital_volume))
 
     def start_scan(self):
         if self.busy:
@@ -830,7 +921,39 @@ class Application(tk.Tk):
                 elif kind == "device":
                     self.status.set("Verifica HackRF completata.")
                     messagebox.showinfo("Ricevitore HackRF", payload, parent=self)
+                elif kind == "digital_result":
+                    self.digital_panel.update_result(payload)
+                    self.progress["value"] = max(0, min(100, payload.get("progress", 0) * 100))
+                    self.digital_panel.status.set(f"{payload['channel']} · {payload['message']}")
+                elif kind == "digital_search":
+                    count = sum(len(row.get("services", ())) for row in payload["results"])
+                    errors = sum(bool(row.get("error")) for row in payload["results"])
+                    prefix = "Ricerca interrotta" if payload["cancelled"] else "Ricerca completata"
+                    message = f"{prefix} · {count} programmi identificati · {len(payload['results'])}/{payload['total']} canali esaminati"
+                    if errors:
+                        message += f" · {errors} errori (dettaglio nella tabella)"
+                    elif payload["results"] and all(row.get("demo") for row in payload["results"]):
+                        message += ". DEMO: OFDM sintetico, senza programmi audio/video codificati."
+                    elif not count and not payload["cancelled"]:
+                        message += ". Nessun programma decodificato: controlla antenna, posizione e guadagni."
+                    self.digital_panel.status.set(message)
+                    self.status.set(message)
+                elif kind == "digital_update":
+                    message = payload.get("message", "Ricezione digitale in corso…")
+                    self.digital_panel.status.set(message)
+                    self.status.set(message)
+                    details = payload.get("detail", "")
+                    if "ts_bytes" in payload:
+                        details += f" · TS {payload['ts_bytes'] / 1e6:.1f} MB · video {payload.get('video_frames', 0)} fotogrammi · audio {payload.get('played_frames', 0) / 48000:.1f} s"
+                    if details:
+                        self.digital_panel.details.set(details.strip(" ·"))
+                elif kind == "digital_receive":
+                    message = "Ricezione fermata · HackRF rilasciato."
+                    self.digital_panel.status.set(message)
+                    self.status.set(message)
                 elif kind == "error":
+                    if self.busy in ("digital_search", "digital_receive"):
+                        self.digital_panel.status.set("Operazione interrotta." if self.stop_event.is_set() else payload)
                     if self.stop_event.is_set():
                         self.status.set("Operazione interrotta.")
                         if self.busy == "analysis":
@@ -860,6 +983,13 @@ class Application(tk.Tk):
                         self._launch("radio", self._service_radio)
         except queue.Empty:
             pass
+        if not self.closing:
+            try:
+                frame = self.digital_frames.get_nowait()
+            except queue.Empty:
+                pass
+            else:
+                self.digital_panel.show_frame(frame)
         if self.winfo_exists():
             self.poll_id = self.after(60, self._poll)
 

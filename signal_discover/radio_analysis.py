@@ -1,4 +1,4 @@
-"""Acquisition choices for broadcast FM, shared by survey and manual detail."""
+"""Broadcast acquisition choices shared by survey and manual detail."""
 from dataclasses import replace
 
 from . import backend
@@ -8,11 +8,27 @@ def broadcast_band(frequency_hz):
     return 87.5e6 <= frequency_hz <= 108e6
 
 
+def broadcast_am_band(frequency_hz):
+    """Receivable MW portion and the broadcast HF bands offered as presets.
+
+    This selects an analysis/listening profile, never a modulation label.
+    HackRF's specified lower bound excludes the MW frequencies below 1 MHz.
+    """
+    return any(low <= frequency_hz <= high for low, high in (
+        (1e6, 1.6065e6), (5.9e6, 6.2e6), (9.4e6, 9.9e6)))
+
+
 def analysis_capture_config(config):
     # An instantaneous sweep may only see the loud centre of a station. Do not
     # use that narrow threshold crossing as its FM receiver passband.
     if broadcast_band(config.frequency_hz):
         return replace(config, bandwidth_hint_hz=max(200_000., config.bandwidth_hint_hz))
+    if broadcast_am_band(config.frequency_hz):
+        # A 3-kHz survey bin can contain only the carrier of an AM station.
+        # The analyzer measures +/- hint around that carrier: preserve the
+        # audio sidebands through 4.5 kHz without including the next 9-kHz
+        # MW carrier merely by widening every candidate to a 12-kHz hint.
+        return replace(config, bandwidth_hint_hz=max(6_000., config.bandwidth_hint_hz))
     return config
 
 

@@ -3,7 +3,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from signal_discover.settings import DEFAULTS, load_settings, patch_settings, save_settings
+from signal_discover.settings import DEFAULTS, equivalent_setting, load_settings, patch_settings, save_settings
 
 
 class SettingsTests(unittest.TestCase):
@@ -33,6 +33,30 @@ class SettingsTests(unittest.TestCase):
         self.assertEqual(loaded, DEFAULTS)
         self.assertIn("non leggibile", warning)
         self.assertEqual(self.path.read_text(encoding="utf-8"), "{ broken JSON")
+
+    def test_fractional_mhz_bounds_survive_save_merge_and_reload(self):
+        saved = dict(DEFAULTS, start_mhz="1.0", end_mhz="1.6065", bin_khz=3)
+        save_settings(saved, self.path)
+        baseline, warning = load_settings(self.path)
+        self.assertEqual(warning, "")
+        self.assertEqual((baseline["start_mhz"], baseline["end_mhz"]), (1, 1.6065))
+        self.assertTrue(equivalent_setting("end_mhz", "1.606500", 1.6065))
+        merged = patch_settings(dict(baseline, start_mhz="5.9", end_mhz="6.2"), baseline, self.path)
+        loaded, warning = load_settings(self.path)
+        self.assertEqual(warning, "")
+        self.assertEqual(loaded, merged)
+        self.assertEqual((loaded["start_mhz"], loaded["end_mhz"]), (5.9, 6.2))
+
+    def test_invalid_fractional_bounds_cannot_overwrite_saved_range(self):
+        save_settings(dict(DEFAULTS, start_mhz=1, end_mhz=1.6065), self.path)
+        previous = self.path.read_bytes()
+        for start, end in ((.999, 1.6065), (1, float("nan")), (float("inf"), 6000),
+                           (1.6065, 1.6065), (1.7, 1.6065), (5999.5, 6000.1)):
+            with self.subTest(start=start, end=end), self.assertRaises(ValueError):
+                save_settings(dict(DEFAULTS, start_mhz=start, end_mhz=end), self.path)
+            self.assertEqual(self.path.read_bytes(), previous)
+        save_settings(dict(DEFAULTS, start_mhz=5999.5, end_mhz=6000), self.path)
+        self.assertEqual(load_settings(self.path)[0]["start_mhz"], 5999.5)
 
     def test_invalid_fields_do_not_discard_valid_device_settings(self):
         self.path.write_text(json.dumps({"tools_dir": "D:/SDR", "lna_gain": 15,

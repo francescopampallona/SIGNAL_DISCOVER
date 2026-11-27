@@ -11,4 +11,7 @@ htmlcov/
 *.iq
 signal_discover.local.json
 tools/hackrf/
+tools/onair/
+tools/welle/
+tools/decdvbt/
 verification/

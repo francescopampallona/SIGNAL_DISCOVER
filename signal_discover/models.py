@@ -8,8 +8,8 @@ import numpy as np
 
 @dataclass
 class ScanConfig:
-    start_mhz: int = 1
-    end_mhz: int = 6000
+    start_mhz: float = 1
+    end_mhz: float = 6000
     bin_width_hz: int = 100_000
     sweeps: int = 3
     threshold_db: float = 10.0
@@ -21,7 +21,8 @@ class ScanConfig:
     demo: bool = False
 
     def validate(self) -> None:
-        if not 1 <= self.start_mhz < self.end_mhz <= 6000:
+        if (not np.isfinite(self.start_mhz) or not np.isfinite(self.end_mhz)
+                or not 1 <= self.start_mhz < self.end_mhz <= 6000):
             raise ValueError("Intervallo richiesto: 1 ≤ inizio < fine ≤ 6000 MHz.")
         if not 2445 <= self.bin_width_hz <= 5_000_000:
             raise ValueError("Risoluzione FFT consentita: 2445–5000000 Hz.")

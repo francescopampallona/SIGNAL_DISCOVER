@@ -80,6 +80,26 @@ class BackendTests(unittest.TestCase):
         self.assertEqual(len(result.signals), 2)
         self.assertEqual([item.hits for item in result.signals], [1, 1])
 
+    def test_am_presets_discover_synthetic_am_with_narrow_bins(self):
+        from signal_discover.discovery import discover
+
+        for start, end, nominal in ((1., 1.6065, 1_200_000),
+                                     (5.9, 6.2, 6_050_000), (9.4, 9.9, 9_650_000)):
+            with self.subTest(start=start), patch.object(backend.subprocess, "Popen") as popen:
+                config = ScanConfig(start_mhz=start, end_mhz=end, bin_width_hz=3000,
+                                    sweeps=1, min_hits=1, demo=True)
+                result = discover(config, CaptureConfig(start * 1e6), threading.Event(), lambda _: None)
+            popen.assert_not_called()
+            self.assertIsNone(result.error)
+            self.assertTrue(result.scan.demo)
+            self.assertEqual(result.scan.completed_sweeps, 1)
+            self.assertEqual(result.attempted, 1)
+            self.assertEqual(len(result.signals), 1)
+            record = result.signals[0]
+            self.assertEqual(record.modulation_family, "AM")
+            self.assertTrue(record.capture_config.demo)
+            self.assertAlmostEqual(record.analysis.frequency_hz, nominal, delta=3000)
+
     def test_cancelled_before_start_never_opens_hardware(self):
         stop = threading.Event()
         stop.set()
@@ -115,10 +135,50 @@ class BackendTests(unittest.TestCase):
         np.testing.assert_allclose(f, [1250000, 1750000, 2250000, 2750000])
         np.testing.assert_allclose(p, [-90, -40, -60, -80])
         command = popen.call_args.args[0]
+        self.assertEqual(command[command.index("-f") + 1], "1:3")
         self.assertEqual(command[command.index("-a") + 1], "0")
         self.assertEqual(command[command.index("-p") + 1], "0")
         self.assertIn("-1", command)
         self.assertNotIn("shell", popen.call_args.kwargs)
+
+    def test_fractional_sweep_encloses_cli_range_and_keeps_exact_bin_centres(self):
+        class Process:
+            returncode = 0
+
+            def __init__(self, low, high, width):
+                values = ",".join(["-90"] * int((high - low) / width))
+                self.stdout = io.StringIO(f"2026-11-27,10:01:01,{low},{high},{width},20,{values}\n")
+
+            def wait(self, timeout=None):
+                return 0
+
+            def poll(self):
+                return 0
+
+        for start, end, low, high, width, expected in (
+                (1., 1.6065, 1000000, 2000000, 2500, "1:2"),
+                (5.9, 6.2, 5000000, 7000000, 2500, "5:7")):
+            with self.subTest(start=start, end=end), patch.object(backend, "find_tool", return_value="hackrf_sweep"), \
+                    patch.object(backend.subprocess, "Popen", return_value=Process(low, high, width)) as popen:
+                config = ScanConfig(start_mhz=start, end_mhz=end, bin_width_hz=width)
+                config.validate()
+                f, p, actual_width = backend._hardware_pass(config, threading.Event(), lambda _: None)
+            command = popen.call_args.args[0]
+            self.assertEqual(command[command.index("-f") + 1], expected)
+            self.assertTrue(np.all((f >= start * 1e6) & (f < end * 1e6)))
+            expected_bins = np.arange(low + width / 2, high, width)
+            expected_bins = expected_bins[(expected_bins >= start * 1e6) & (expected_bins < end * 1e6)]
+            np.testing.assert_array_equal(f, expected_bins)
+            self.assertEqual(len(p), len(f))
+            self.assertEqual(actual_width, width)
+
+    def test_scan_bounds_accept_fractional_mhz_and_reject_nonfinite_or_outside_range(self):
+        ScanConfig(start_mhz=1., end_mhz=1.6065).validate()
+        ScanConfig(start_mhz=5999.5, end_mhz=6000).validate()
+        for start, end in ((.999, 1.6065), (1, float("nan")), (float("nan"), 2),
+                           (1, float("inf")), (1.6065, 1.6065), (1.7, 1.6065), (5999.5, 6000.1)):
+            with self.subTest(start=start, end=end), self.assertRaisesRegex(ValueError, "Intervallo"):
+                ScanConfig(start_mhz=start, end_mhz=end).validate()
 
     def test_capture_decodes_signed_iq_and_cleans_temporary_file(self):
         paths = []
