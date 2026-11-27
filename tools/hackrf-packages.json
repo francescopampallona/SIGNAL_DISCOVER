@@ -1,0 +1,11 @@
+{
+  "channel": "https://conda.anaconda.org/conda-forge/win-64/",
+  "metadata_source": "https://api.anaconda.org/package/conda-forge/",
+  "packages": [
+    {"name": "hackrf", "file": "hackrf-2026.01.3-h2e2b56c_0.conda", "sha256": "9fe62ca19360478374e613b6776ef67607d764a12dc3ea9831908ddf56db4df4"},
+    {"name": "libhackrf0", "file": "libhackrf0-2026.01.3-hfd05255_0.conda", "sha256": "fd9a6a718cad7ff61f830e6c3789e26363d7f9e12399e25d9d5a68c06251f8f7"},
+    {"name": "fftw", "file": "fftw-3.3.11-nompi_h6877c38_100.conda", "sha256": "bee7a80261a6344597125ecf4af4405d841c81b46461e3327f7fe6a148652426"},
+    {"name": "libusb", "file": "libusb-1.0.30-h6a83c73_1.conda", "sha256": "b6a4af4d521c5494b5deffdc846823bf3ee18b4d6cb0dd60b1ff5505f8ff6d13"},
+    {"name": "libwinpthread", "file": "libwinpthread-12.0.0.r688.g6b2176247.1-h57928b3_0.conda", "sha256": "bab5558663cb0e964988b859abd69d0f2380b6ea9f140495ab543e51af13635d"}
+  ]
+}

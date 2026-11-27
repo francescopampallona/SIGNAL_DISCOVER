@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "signal-discover"
+version = "1.0.0"
+description = "Interfaccia desktop per scansione e analisi esplorativa dei segnali ricevuti da HackRF One"
+readme = "README.md"
+requires-python = ">=3.9"
+dependencies = [
+    "numpy>=1.23,<3",
+    "scipy>=1.9,<2",
+    "matplotlib>=3.6,<4",
+]
+
+[project.scripts]
+signal-discover = "signal_discover.__main__:main"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["signal_discover*"]
