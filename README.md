@@ -70,7 +70,7 @@ Su Linux installa anche Tkinter, se la distribuzione lo fornisce separatamente, 
 
 1. Scegli la modalità reale oppure demo, quindi imposta la frequenza iniziale e finale in MHz. Per una prima ricerca completa usa 1 e 6000.
 2. Imposta la risoluzione FFT, il numero di passate e la soglia in dB sopra il rumore stimato. I valori iniziali del programma sono bin da 100 kHz, tre passate e soglia di 10 dB; le impostazioni locali salvate hanno precedenza. Per una ricerca ampia, soglia **15 dB** e almeno **due presenze** sono un punto di partenza utile per ridurre i candidati occasionali. Più passate aumentano le occasioni di osservare segnali intermittenti.
-3. Avvia la scansione. La prima fase percorre l'intervallo e mostra lo spettro energetico. La seconda acquisisce e analizza, in sequenza, **tutti i candidati** che soddisfano soglia e presenze minime. L'avanzamento distingue le due fasi e indica quanti candidati sono già stati analizzati.
+3. Premi **Scansiona e analizza**. La prima fase percorre l'intervallo e aggiorna lo spettro energetico, consultabile con **Mostra spettro**. Lo spettro parte nascosto per lasciare più spazio alla tabella. La seconda fase acquisisce e analizza, in sequenza, **tutti i candidati** che soddisfano soglia e presenze minime. L'avanzamento distingue le due fasi e indica quanti candidati sono già stati analizzati.
 4. L'elenco si popola progressivamente solo con segnali a cui l'analisi assegna una famiglia di modulazione, riportata nella colonna dedicata insieme alla confidenza. I risultati non determinati e l'ipotesi generica ambigua “QAM / OFDM possibili” restano esclusi. Una famiglia identificabile, per esempio PSK, può comparire anche con confidenza bassa: resta un'ipotesi da valutare.
 5. Fai clic su una riga per vedere immediatamente l'analisi già memorizzata: spettro, andamento temporale, costellazione, modulazione e limiti della misura. Il clic non avvia una nuova acquisizione e funziona anche mentre vengono analizzati gli altri candidati. Per approfondire una frequenza scelta da te rimane disponibile l'analisi manuale.
 6. Esporta l'elenco filtrato in CSV e il rapporto del dettaglio selezionato in JSON. Il CSV comprende famiglia, ipotesi completa, confidenza, misure dell'analisi e relativo orario. La provenienza reale o demo è riportata nei dati esportati. I CSV dell'utility di verifica hardware contengono invece candidati grezzi, indicati come `scan_candidate`, con le colonne di classificazione vuote.
@@ -109,6 +109,8 @@ I test automatici usano campioni sintetici e simulazioni dei processi esterni:
 ```
 
 Coprono la logica di elaborazione e il comportamento del software nelle condizioni simulate. Per la verifica completa occorre una prova con HackRF One, una sorgente nota e un'antenna appropriata.
+
+La nuova procedura automatica si può verificare con `.venv\Scripts\python tools\verify_discovery.py`: esegue tre passate reali su 88–108 MHz, analizza ogni candidato e salva solo le famiglie assegnate in `verification/automatic_frequenze.csv`, insieme al riepilogo `automatic_verifica.json`. Non modifica le preferenze dell'app. Se tutte le analisi restano indeterminate, il CSV contiene soltanto l'intestazione: è il comportamento previsto dal filtro.
 
 ## Riferimenti
 

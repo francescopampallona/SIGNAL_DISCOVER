@@ -116,7 +116,7 @@ class Application(tk.Tk):
         style.configure("TCheckbutton", background=PANEL, foreground=TEXT)
         style.map("TCheckbutton", background=[("active", PANEL)])
         style.configure("Treeview", background=PANEL, fieldbackground=PANEL,
-                        foreground=TEXT, rowheight=30, borderwidth=0)
+                        foreground=TEXT, rowheight=26, borderwidth=0)
         style.configure("Treeview.Heading", background=FIELD, foreground=MUTED, padding=7)
         style.map("Treeview", background=[("selected", "#24555b")],
                   foreground=[("selected", "#ffffff")])
@@ -253,15 +253,14 @@ class Application(tk.Tk):
         ttk.Label(bar, text="Segnali con modulazione stimata", style="Section.TLabel").pack(side="left")
         self.export_button = ttk.Button(bar, text="Esporta elenco CSV", command=self.save_csv, state="disabled")
         self.export_button.pack(side="right")
-        self.spectrum_toggle = ttk.Button(bar, text="Nascondi spettro", command=self._toggle_spectrum)
+        self.spectrum_toggle = ttk.Button(bar, text="Mostra spettro", command=self._toggle_spectrum)
         self.spectrum_toggle.pack(side="right", padx=8)
         self.spectrum_panel = ttk.Frame(self.overview, style="Panel.TFrame", height=170)
-        self.spectrum_panel.pack(fill="x", pady=(4, 0))
         self.spectrum_panel.pack_propagate(False)
-        self.spectrum_visible = True
+        self.spectrum_visible = False
         self.spectrum_figure = Figure(figsize=(8, 1.25), dpi=100, facecolor=PANEL)
         self.spectrum_ax = self.spectrum_figure.add_subplot(111)
-        self._format_axis(self.spectrum_ax, "Frequenza (MHz)", "Potenza relativa (dB)")
+        self._format_axis(self.spectrum_ax, "Frequenza (MHz)", "Livello (dB)")
         self.spectrum_ax.text(.5, .5, "Avvia una scansione per esplorare lo spettro", color=MUTED,
                               ha="center", va="center", transform=self.spectrum_ax.transAxes)
         self.spectrum_figure.tight_layout(pad=.8)
@@ -466,6 +465,9 @@ class Application(tk.Tk):
         self.export_button.configure(state="disabled")
         self.notebook.select(self.overview)
         self.status.set("Scansione in avvio…")
+        self.spectrum_ax.clear()
+        self._format_axis(self.spectrum_ax, "Frequenza (MHz)", "Livello (dB)")
+        self.spectrum_canvas.draw_idle()
         self._launch("discovery", lambda stop: discover(
             config, capture_template, stop, lambda update: self.events.put(("discovery_update", update))))
 
@@ -585,6 +587,7 @@ class Application(tk.Tk):
                     self.discovery_total = payload.total_candidates
                     self.discovery_rejected = payload.rejected
                     self._update_discovery_counts()
+                    self.analysis_count.set(f"{payload.attempted} / {payload.total_candidates}")
                     self.export_button.configure(state="normal" if self.table_records else "disabled")
                     prefix = "Interrotta" if payload.cancelled else "Scansione e analisi completate"
                     self.status.set(f"{prefix} · {len(payload.signals)} modulazioni stimate · "
@@ -594,6 +597,12 @@ class Application(tk.Tk):
                         messagebox.showerror("Analisi automatica", payload.error, parent=self)
                     elif not payload.cancelled:
                         self.progress["value"] = 100
+                        if not payload.signals:
+                            self.filter_summary.set(
+                                f"Nessuna modulazione stimata nelle {payload.attempted} frequenze analizzate. "
+                                "I risultati non identificati sono esclusi dall’elenco."
+                                if payload.total_candidates else
+                                "Nessuna frequenza candidata sopra la soglia selezionata.")
                     if payload.errors:
                         self.filter_summary.set(self.filter_summary.get() + f" · {len(payload.errors)} errori di analisi")
                 elif kind == "analysis":
@@ -633,11 +642,13 @@ class Application(tk.Tk):
         self.pass_count.set(f"{result.completed_sweeps} / {result.total_sweeps}")
         ax = self.spectrum_ax
         ax.clear()
-        self._format_axis(ax, "Frequenza (MHz)", "Potenza relativa (dB)")
+        self._format_axis(ax, "Frequenza (MHz)", "Livello (dB)")
         if len(result.frequencies_hz):
             freq, power = compact_spectrum(result.frequencies_hz, result.powers_db)
             ax.plot(freq / 1e6, power, color=ACCENT, linewidth=.7)
             ax.set_xlim(freq[0] / 1e6, freq[-1] / 1e6)
+        ax.text(.01, .94, "DEMO · spettro sintetico" if result.demo else "HACKRF · spettro ricevuto",
+                transform=ax.transAxes, color=GOLD, fontsize=8, va="top")
         self.spectrum_figure.tight_layout(pad=.8)
         self.spectrum_canvas.draw_idle()
 
@@ -656,7 +667,8 @@ class Application(tk.Tk):
         self.signal_count.set(str(len(self.table_records)))
         self.analysis_count.set(f"{self.discovery_attempted} / {self.discovery_total or '—'}")
         if self.discovery_total:
-            self.filter_summary.set(f"{len(self.table_records)} mostrate · {self.discovery_attempted}/{self.discovery_total} "
+            source = "DEMO" if self.result is not None and self.result.demo else "HACKRF"
+            self.filter_summary.set(f"{source} · {len(self.table_records)} mostrate · {self.discovery_attempted}/{self.discovery_total} "
                                     f"analizzate · {self.discovery_rejected} escluse. Modulazioni stimate, non certe.")
 
     def _show_analysis(self, result):
