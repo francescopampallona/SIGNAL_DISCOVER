@@ -115,6 +115,10 @@ class LiveAudioTests(unittest.TestCase):
         self.assertEqual(result["audio_frames"], 4800)
         self.assertEqual(len(self.streams), 1)
         self.assertEqual(self.streams[0].starts, 1)
+        self.assertEqual(self.streams[0].options["channels"], 2)
+        self.assertEqual(result["audio_channels"], 2)
+        self.assertIn("stereo_locked", result)
+        self.assertEqual(result["rds"]["errors"], 0)
         self.assertTrue(self.streams[0].aborted and self.streams[0].closed)
         self.assertTrue(process.stdout.closed and process.stderr.closed)
         process.terminate.assert_called_once()
@@ -128,6 +132,23 @@ class LiveAudioTests(unittest.TestCase):
         self.assertTrue(result["demo"] and result["cancelled"])
         self.assertGreaterEqual(result["audio_frames"], 4800)
         self.assertEqual(self.streams[0].starts, 1)
+        self.assertEqual(self.streams[0].options["channels"], 1)
+        self.assertNotIn("rds", result)
+
+    def test_rds_worker_receives_mpx_and_closes_with_last_metadata(self):
+        self.config.demo = True
+        worker = Mock()
+        worker.snapshot.return_value = {"pi": "1234", "station_name": "TEST FM", "radio_text": "Messaggio"}
+        with patch.object(live_audio, "RDSWorker", return_value=worker) as create:
+            result = live_audio.run_live(self.config, "FM", self.stop, self.on_update, lambda: .25)
+        create.assert_called_once_with(sample_rate=400000)
+        worker.close.assert_called_once()
+        self.assertGreater(worker.feed.call_count, 0)
+        mpx = worker.feed.call_args.args[0]
+        self.assertEqual(mpx.ndim, 1)
+        self.assertEqual(len(mpx), 10000)
+        self.assertEqual(result["rds"]["station_name"], "TEST FM")
+        self.assertEqual(self.events[-1]["rds"]["radio_text"], "Messaggio")
 
     def test_cancel_blocked_read_finishes_under_one_second(self):
         process = self.process(blocking=True)
@@ -208,7 +229,7 @@ class LiveAudioTests(unittest.TestCase):
         process.stderr = io.BytesIO(b"x" * 20_000)
         def slow_dsp(*args):
             time.sleep(.02)
-            return np.zeros(4800, np.float32)
+            return np.zeros((4800, 2), np.float32)
         with patch.object(live_audio.subprocess, "Popen", return_value=process), \
                 patch.object(live_audio, "IQ_QUEUE_BLOCKS", 1), \
                 patch.object(live_audio.StreamingDemodulator, "process", side_effect=slow_dsp):

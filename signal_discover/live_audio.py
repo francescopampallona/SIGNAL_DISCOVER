@@ -20,6 +20,7 @@ import numpy as np
 from . import backend
 from .models import CaptureConfig
 from .streaming_audio import AudioRingBuffer, StreamingDemodulator
+from .live_rds import RDSWorker
 
 
 IQ_BLOCK_SAMPLES = 200_000  # 25 ms at 8 MS/s; bounded independent of run time.
@@ -98,15 +99,17 @@ def run_live(config: CaptureConfig, family: str, stop: threading.Event,
     process = None
     native = None
     stream = None
+    rds_worker = None
     threads = []
     finished = threading.Event()
     shutdown = threading.Event()
     packets = queue.Queue(maxsize=IQ_QUEUE_BLOCKS)
     reader_state = dict(sequence=0, dropped=0, error="", tail=b"", last_data=started)
-    ring = AudioRingBuffer()
     center = backend._capture_center(config)
     offset = config.frequency_hz - center
     demodulator = StreamingDemodulator(family, config.bandwidth_hint_hz, offset)
+    ring = AudioRingBuffer(channels=demodulator.channels)
+    stats["audio_channels"] = demodulator.channels
     pending = bytearray()
 
     def snapshot(state=None):
@@ -117,8 +120,13 @@ def run_live(config: CaptureConfig, family: str, stop: threading.Event,
                      audio_dropped_frames=ring.dropped_frames, device_underflows=ring.device_underflows,
                      buffered_ms=ring.available / 48., played_frames=ring.played_frames,
                      stderr=reader_state["tail"].decode("utf-8", errors="replace").strip())
+        stats.update(demodulator.metadata)
+        if rds_worker is not None:
+            stats["rds"] = rds_worker.snapshot()
         stats["message"] = {"starting": "Avvio ascolto continuo…", "playing": "Ascolto continuo attivo",
                             "stopped": "Ascolto interrotto", "error": stats["error"]}[stats["state"]]
+        if stats["state"] == "playing" and demodulator.wide:
+            stats["message"] = "Ascolto FM stereo" if stats.get("stereo_locked") else "Ascolto FM mono · ricerca pilota stereo"
         return dict(stats)
 
     def feed(data):
@@ -175,8 +183,10 @@ def run_live(config: CaptureConfig, family: str, stop: threading.Event,
         except ImportError as exc:
             raise RuntimeError("Installa sounddevice per l’ascolto continuo.") from exc
         on_update(snapshot())
-        stream = sounddevice.OutputStream(samplerate=48_000, channels=1, dtype="float32",
+        stream = sounddevice.OutputStream(samplerate=48_000, channels=demodulator.channels, dtype="float32",
                                          blocksize=0, latency="low", callback=ring.callback)
+        if demodulator.wide:
+            rds_worker = RDSWorker(sample_rate=demodulator.mpx_rate)
         if not config.demo and _use_native():
             stats["transport"] = "libhackrf"
             native = _native_receiver(config, feed)
@@ -220,6 +230,8 @@ def run_live(config: CaptureConfig, family: str, stop: threading.Event,
                     continue
                 if sequence != expected_sequence:
                     demodulator = StreamingDemodulator(family, config.bandwidth_hint_hz, offset)
+                    if rds_worker is not None:
+                        rds_worker.feed(np.empty(0, np.float32), discontinuity=True)
                 expected_sequence = sequence + 1
                 raw = np.frombuffer(data, dtype=np.int8)
                 iq = np.empty(len(raw) // 2, np.complex64)
@@ -229,6 +241,8 @@ def run_live(config: CaptureConfig, family: str, stop: threading.Event,
             if stop.is_set():
                 break
             ring.write(audio)
+            if rds_worker is not None:
+                rds_worker.feed(demodulator.last_mpx)
             stats["iq_samples"] += len(iq)
             stats["audio_frames"] += len(audio)
             if not audio_started and ring.available >= 4800:
@@ -272,6 +286,8 @@ def run_live(config: CaptureConfig, family: str, stop: threading.Event,
             for pipe in (process.stdout, process.stderr):
                 if pipe is not None:
                     pipe.close()
+        if rds_worker is not None:
+            rds_worker.close()
     final = snapshot("error" if stats["error"] else "stopped")
     on_update(final)
     if stats["error"]:

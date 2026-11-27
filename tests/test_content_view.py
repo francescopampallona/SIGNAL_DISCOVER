@@ -172,6 +172,113 @@ class ContentPanelTests(unittest.TestCase):
         panel.destroy()
         self.assertEqual(self.errors, [])
 
+    def test_radio_metadata_waits_only_during_wide_fm_live(self):
+        panel = self.panel
+        self.assertEqual(panel.station_name.get(), "Nome stazione: —")
+        self.assertEqual(panel.radio_text.get("1.0", "end-1c"), "RadioText: —")
+        panel.set_live_available(True, "FM larga")
+        self.assertEqual(panel.station_name.get(), "Nome stazione: —")
+        panel.set_live_state("pending")
+        self.assertEqual(panel.station_name.get(), "Nome stazione: in attesa RDS")
+        self.assertEqual(panel.radio_text.get("1.0", "end-1c"), "RadioText: in attesa RDS")
+        self.assertEqual(panel.stereo_status.get(), "Mono · pilota non agganciato")
+        panel.set_live_state("idle")
+        panel.set_live_available(True, "AM")
+        panel.set_live_state("playing")
+        self.assertEqual(panel.station_name.get(), "Nome stazione: —")
+        self.assertEqual(panel.stereo_status.get(), "Stereo/mono: —")
+
+    def test_rds_strings_are_readonly_literal_data_and_pi_is_formatted(self):
+        panel = self.panel
+        panel.set_live_available(True, "FM larga")
+        panel.set_live_state("playing")
+        station = "[set injected 1] $station"
+        text = 'Città e musica; [set injected 2] $variable \\ path\nSeconda riga'
+        metadata = dict(stereo_locked=True, stereo_blend=.6, pilot_snr_db=18.75,
+                        rds=dict(station_name=station, radio_text=text, pi=0x52A1, synced=True, groups=14))
+        panel.set_radio_metadata(metadata)
+        self.assertEqual(panel.station_name.get(), "Nome stazione: " + station)
+        self.assertEqual(panel.radio_text.get("1.0", "end-1c"), "RadioText: " + text)
+        self.assertEqual(panel.radio_pi.get(), "PI: 52A1")
+        self.assertEqual(panel.stereo_status.get(), "Stereo")
+        self.assertEqual(panel.pilot_status.get(), "Pilota: 18.8 dB")
+        self.assertEqual(str(panel.radio_text.cget("state")), "disabled")
+        self.assertEqual(self.root.tk.call("info", "exists", "injected"), 0)
+        metadata["rds"]["station_name"] = "Mutated outside the view"
+        panel.set_live_state("playing")
+        self.assertEqual(panel.station_name.get(), "Nome stazione: " + station)
+        panel.radio_text.insert("end", "user edit")
+        self.assertEqual(panel.radio_text.get("1.0", "end-1c"), "RadioText: " + text)
+
+    def test_radio_metadata_survives_content_updates_and_stop_marks_last_received(self):
+        panel = self.panel
+        panel.set_live_available(True, "FM larga")
+        panel.set_live_state("playing")
+        panel.set_radio_metadata(dict(stereo_locked=True, stereo_blend=1.,
+                                      rds=dict(station_name="RADIO 1", radio_text="Titolo ricevuto", pi="0x1234")))
+        panel.reset()
+        panel.show(ContentResult(100e6, audio=audio_preview()))
+        self.assertEqual(panel.station_name.get(), "Nome stazione: RADIO 1")
+        self.assertEqual(panel.radio_text.get("1.0", "end-1c"), "RadioText: Titolo ricevuto")
+        self.assertEqual(panel.radio_pi.get(), "PI: 1234")
+        self.assertEqual(panel.stereo_status.get(), "Stereo")
+        panel.set_live_state("idle")
+        self.assertEqual(panel.radio_metadata_status.get(), "Ultimi dati ricevuti")
+        self.assertEqual(panel.station_name.get(), "Nome stazione: RADIO 1")
+        self.stop_live.assert_not_called()
+
+    def test_empty_current_rds_and_clear_remove_old_station_text_and_pi(self):
+        panel = self.panel
+        panel.set_live_available(True, "FM larga")
+        panel.set_live_state("playing")
+        panel.set_radio_metadata(dict(stereo_locked=True, stereo_blend=1., pilot_snr_db=20.,
+                                      rds=dict(station_name="OLD", radio_text="Old message", pi="1111")))
+        panel.set_radio_metadata(dict(stereo_locked=False, stereo_blend=0.,
+                                      rds=dict(station_name="", radio_text="", pi="2222", synced=True)))
+        self.assertEqual(panel.station_name.get(), "Nome stazione: in attesa RDS")
+        self.assertEqual(panel.radio_text.get("1.0", "end-1c"), "RadioText: in attesa RDS")
+        self.assertEqual(panel.radio_pi.get(), "PI: 2222")
+        self.assertEqual(panel.stereo_status.get(), "Mono · pilota non agganciato")
+        panel.clear_radio_metadata()
+        self.assertEqual(panel.radio_pi.get(), "PI: —")
+        self.assertEqual(panel.pilot_status.get(), "")
+        self.assertEqual(panel.station_name.get(), "Nome stazione: in attesa RDS")
+        panel.set_live_state("idle")
+        panel.clear_radio_metadata()
+        self.assertEqual(panel.station_name.get(), "Nome stazione: —")
+        self.assertEqual(panel.radio_text.get("1.0", "end-1c"), "RadioText: —")
+        self.assertEqual(panel.radio_metadata_status.get(), "Dati radio")
+
+    def test_stereo_requires_both_pilot_lock_and_nonzero_blend(self):
+        self.panel.set_live_available(True, "FM larga")
+        self.panel.set_live_state("playing")
+        for locked, blend in ((False, 1.), (True, 0.), (True, float("nan")), (True, None)):
+            with self.subTest(locked=locked, blend=blend):
+                self.panel.set_radio_metadata(dict(stereo_locked=locked, stereo_blend=blend))
+                self.assertEqual(self.panel.stereo_status.get(), "Mono · pilota non agganciato")
+        self.panel.set_radio_metadata(dict(stereo_locked=True, stereo_blend=.01))
+        self.assertEqual(self.panel.stereo_status.get(), "Stereo")
+
+    def test_radiotext_scrollbar_and_wheel_only_scroll_text(self):
+        panel = self.panel
+        panel.set_live_available(True, "FM larga")
+        panel.set_live_state("playing")
+        text = "\n".join(f"Riga {index}: messaggio ricevuto" for index in range(20))
+        panel.set_radio_metadata(dict(rds=dict(radio_text=text)))
+        self.root.update_idletasks()
+        panel.radio_text.count("1.0", "end", "update", "displaylines")
+        self.assertEqual(panel.radio_text_scrollbar.winfo_manager(), "pack")
+        self.assertEqual(int(panel.radio_text.cget("height")), 3)
+        outer_position = panel.canvas.yview()
+        panel.radio_text.event_generate("<MouseWheel>", delta=-120)
+        self.root.update()
+        self.assertGreater(panel.radio_text.yview()[0], 0.)
+        self.assertEqual(panel.canvas.yview(), outer_position)
+        # Repeating an unchanged snapshot must not reset the user's scroll.
+        position = panel.radio_text.yview()
+        panel.set_radio_metadata(dict(rds=dict(radio_text=text)))
+        self.assertEqual(panel.radio_text.yview(), position)
+
     def test_audio_requires_explicit_play_and_uses_volume(self):
         audio = audio_preview()
         self.panel.show(ContentResult(100e6, audio=audio, demo=True))

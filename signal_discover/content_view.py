@@ -1,5 +1,6 @@
 """Content preview controls. Rendering and playback stay on the Tk thread."""
 from pathlib import Path
+import math
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
@@ -18,6 +19,8 @@ class ContentPanel(ttk.Frame):
         self._stop_live = stop_live
         self._on_volume = on_volume
         self._live_available = False
+        self._live_wide_fm = False
+        self._radio_metadata = {}
         self.live_state = "idle"
         self.video_timer = None
         self.video_index = 0
@@ -53,6 +56,31 @@ class ContentPanel(ttk.Frame):
         self.live_status_label = ttk.Label(self.body, textvariable=self.live_status,
                                            style="Muted.TLabel", wraplength=900)
         self.live_status_label.pack(anchor="w", pady=(0, 10))
+        self.radio_metadata_status = tk.StringVar(value="Dati radio")
+        self.station_name = tk.StringVar(value="Nome stazione: —")
+        self.radio_pi = tk.StringVar(value="PI: —")
+        self.stereo_status = tk.StringVar(value="Stereo/mono: —")
+        self.pilot_status = tk.StringVar(value="")
+        self.radio_frame = ttk.Frame(self.body, style="Panel.TFrame")
+        self.radio_frame.pack(fill="x", pady=(0, 10))
+        ttk.Label(self.radio_frame, textvariable=self.radio_metadata_status, style="Muted.TLabel").pack(anchor="w")
+        radio_indicators = ttk.Frame(self.radio_frame, style="Panel.TFrame")
+        radio_indicators.pack(fill="x")
+        ttk.Label(radio_indicators, textvariable=self.stereo_status, style="Section.TLabel").pack(side="left")
+        ttk.Label(radio_indicators, textvariable=self.pilot_status, style="Muted.TLabel").pack(side="left", padx=10)
+        ttk.Label(radio_indicators, textvariable=self.radio_pi, style="Muted.TLabel").pack(side="right")
+        self.station_label = ttk.Label(self.radio_frame, textvariable=self.station_name,
+                                        style="Section.TLabel", wraplength=900)
+        self.station_label.pack(anchor="w", pady=(3, 4))
+        radio_text_frame = ttk.Frame(self.radio_frame, style="Panel.TFrame")
+        radio_text_frame.pack(fill="x")
+        self.radio_text = tk.Text(radio_text_frame, height=3, wrap="word", bg="#213149", fg="#e7edf7",
+                                  font=("Segoe UI", 10), relief="flat", padx=10, pady=6, state="disabled")
+        self.radio_text_scrollbar = ttk.Scrollbar(radio_text_frame, orient="vertical", command=self.radio_text.yview)
+        self.radio_text.configure(yscrollcommand=self.radio_text_scrollbar.set)
+        self.radio_text.pack(side="left", fill="both", expand=True)
+        self.radio_text_scrollbar.pack(side="right", fill="y")
+        self._text(self.radio_text, "RadioText: —")
         controls = ttk.Frame(self.body, style="Panel.TFrame")
         controls.pack(fill="x")
         self.retry_button = ttk.Button(controls, text="Riprova contenuto", command=retry, state="disabled")
@@ -98,8 +126,61 @@ class ContentPanel(ttk.Frame):
     def set_live_available(self, available, mode=""):
         """Set receiver eligibility independently of short preview detection."""
         self._live_available = bool(available)
+        self._live_wide_fm = "fm larga" in mode.casefold() or "wfm" in mode.casefold()
         self.live_mode.set(f"Modalità: {mode}" if mode else "Modalità: —")
         self._update_live_buttons()
+        self._refresh_radio_metadata()
+
+    def set_radio_metadata(self, metadata):
+        """Render a current decoder snapshot; empty fields replace old values.
+
+        PS/RadioText strings must already be complete and verified by the RDS
+        decoder. This view never infers a station name from frequency or PI.
+        """
+        self._radio_metadata = dict(metadata) if isinstance(metadata, dict) else {}
+        rds = self._radio_metadata.get("rds")
+        self._radio_metadata["rds"] = dict(rds) if isinstance(rds, dict) else {}
+        self._refresh_radio_metadata()
+
+    def clear_radio_metadata(self):
+        self._radio_metadata = {}
+        self._refresh_radio_metadata()
+
+    def _refresh_radio_metadata(self):
+        receiving = self._live_active() and self._live_wide_fm
+        metadata = self._radio_metadata
+        rds = metadata.get("rds", {})
+        self.radio_metadata_status.set("Dati radio ricevuti" if receiving else
+                                       "Ultimi dati ricevuti" if metadata else "Dati radio")
+        empty = "in attesa RDS" if receiving else "non ricevuto" if metadata else "—"
+        name, text = rds.get("station_name", ""), rds.get("radio_text", "")
+        name = name.strip() if isinstance(name, str) else ""
+        text = text.strip() if isinstance(text, str) else ""
+        self.station_name.set("Nome stazione: " + (name or empty))
+        radio_text = "RadioText: " + (text or empty)
+        if self.radio_text.get("1.0", "end-1c") != radio_text:
+            self._text(self.radio_text, radio_text)
+        pi = rds.get("pi")
+        if isinstance(pi, int) and not isinstance(pi, bool) and 0 <= pi <= 0xFFFF:
+            pi = f"{pi:04X}"
+        elif isinstance(pi, str):
+            pi = pi.strip().upper().removeprefix("0X")
+            pi = pi.zfill(4) if 1 <= len(pi) <= 4 and all(char in "0123456789ABCDEF" for char in pi) else ""
+        else:
+            pi = ""
+        self.radio_pi.set("PI: " + (pi or "—"))
+        try:
+            blend = float(metadata.get("stereo_blend", 0.))
+        except (TypeError, ValueError):
+            blend = 0.
+        stereo = bool(metadata.get("stereo_locked")) and math.isfinite(blend) and blend > 0
+        self.stereo_status.set("Stereo" if stereo else "Mono · pilota non agganciato"
+                               if receiving or metadata else "Stereo/mono: —")
+        try:
+            pilot = float(metadata.get("pilot_snr_db"))
+        except (TypeError, ValueError):
+            pilot = math.nan
+        self.pilot_status.set(f"Pilota: {pilot:.1f} dB" if math.isfinite(pilot) else "")
 
     def set_live_state(self, state, message=""):
         """Called on the Tk thread by the receiver coordinator."""
@@ -115,6 +196,7 @@ class ContentPanel(ttk.Frame):
         if self._live_active():
             self.stop()
         self._update_live_buttons()
+        self._refresh_radio_metadata()
 
     def _live_active(self):
         return self.live_state in ("pending", "playing", "stopping")
@@ -162,6 +244,7 @@ class ContentPanel(ttk.Frame):
         self.canvas.itemconfigure(self.body_window, width=event.width)
         self.status_label.configure(wraplength=max(100, event.width - 10))
         self.live_status_label.configure(wraplength=max(100, event.width - 10))
+        self.station_label.configure(wraplength=max(100, event.width - 10))
 
     def _bind_scrolling(self, widget):
         # Text boxes retain their own scrolling; all other preview surfaces

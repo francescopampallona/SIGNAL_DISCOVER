@@ -230,7 +230,7 @@ def analyze(capture: Capture, bandwidth_hint_hz: float = 100_000) -> AnalysisRes
     alternatives: List[str] = []
     if broadcast is not None and broadcast.stereo_pilot and clipping <= .02:
         modulation, confidence = "FM broadcast stereo (pilota 19 kHz rilevato)", "media"
-        alternatives = ["Multiplex FM con pilota stereo; RDS non decodificato"]
+        alternatives = ["Multiplex FM con pilota stereo; nome e messaggi RDS disponibili durante l’ascolto live, se ricevibili"]
         center_offset = broadcast.metrics["fm_carrier_offset_hz"]
         notes.append("Rilevato un pilota a 19 kHz nel discriminatore FM, presente in entrambe le metà "
                      "della cattura; verifica eseguita con canale RF di 200 kHz.")

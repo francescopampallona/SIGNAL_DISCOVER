@@ -114,5 +114,6 @@ def inspect_content(record: ClassifiedSignal, stop: threading.Event) -> ContentR
                             "la demodulazione non ne certifica il contenuto.")
     if not result.messages and result.video is None:
         result.notes.append("Nessun testo AX.25 valido o sincronismo video analogico verificato. "
-                            "RDS, DMR, DVB e altri protocolli digitali non sono decodificati.")
+                            "Per i dati RDS delle radio FM avvia l’ascolto live. "
+                            "DMR, DVB e altri protocolli digitali non sono decodificati.")
     return result

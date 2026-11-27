@@ -68,7 +68,7 @@ def _clean(value):
 
 def export_analysis(path: str, analysis, demo: bool, scan_config: ScanConfig = None,
                     capture_config=None, modulation_family: str = None,
-                    analyzed_at: str = None, content: dict = None) -> None:
+                    analyzed_at: str = None, content: dict = None, radio_metadata: dict = None) -> None:
     names = ("frequency_hz", "occupied_bandwidth_hz", "snr_db", "modulation", "confidence",
              "alternatives", "encryption_status", "encryption_reason", "metrics", "notes")
     report = {
@@ -85,6 +85,8 @@ def export_analysis(path: str, analysis, demo: bool, scan_config: ScanConfig = N
         report["analyzed_at"] = analyzed_at
     if content is not None:
         report["content"] = content
+    if radio_metadata is not None:
+        report["radio"] = radio_metadata
     if scan_config is not None:
         config = asdict(scan_config)
         config.pop("tools_dir", None)

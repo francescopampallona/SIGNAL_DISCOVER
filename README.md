@@ -86,7 +86,7 @@ Il guadagno LNA è configurabile da 0 a 40 dB a passi di 8; il VGA da 0 a 62 dB 
 
 ### Ascolto in tempo reale
 
-**Avvia ascolto live** riceve e demodula continuamente il segnale selezionato, con uscita **mono a 48 kHz**. L'audio prosegue fino a **Ferma ascolto**, al cambio della riga selezionata, alla chiusura dell'app o a un errore del dispositivo. Cambiare riga arresta l'ascolto precedente; per ascoltare la nuova frequenza premi nuovamente il pulsante di avvio. Il cursore **Volume**, inizialmente al 25%, agisce sul flusso live senza riavviare la ricezione.
+**Avvia ascolto live** riceve e demodula continuamente il segnale selezionato a **48 kHz**. Per la **FM larga** l'uscita ha due canali: il decoder separa sinistra e destra quando aggancia il pilota stereo e torna al mono, uguale sui due canali, quando il pilota non è disponibile. AM e FM stretta rimangono mono. L'audio prosegue fino a **Ferma ascolto**, al cambio della riga selezionata, alla chiusura dell'app o a un errore del dispositivo. Cambiare riga arresta l'ascolto precedente; per ascoltare la nuova frequenza premi nuovamente il pulsante di avvio. Il cursore **Volume**, inizialmente al 25%, agisce sul flusso live senza riavviare la ricezione.
 
 Se è ancora in corso la classificazione automatica, la richiesta live attende la fine dell'acquisizione corrente. La classificazione rimane in pausa durante l'ascolto e **riprende dopo Ferma ascolto**, conservando i risultati già ottenuti. Il pulsante generale di interruzione arresta invece l'intera operazione. Questa gestione evita di usare contemporaneamente HackRF per due frequenze.
 
@@ -94,9 +94,15 @@ Nella banda 87,5–108 MHz il ricevitore live usa il profilo **FM larga, con can
 
 L'ascolto live è separato dalla cache delle anteprime. Non ripete in ciclo il breve WAV e non viene esportato dal pulsante **Salva WAV**, che conserva l'anteprima. La modalità demo produce un segnale sintetico continuo e resta indicata come demo.
 
+Durante l'ascolto FM larga l'indicatore mostra **Stereo** soltanto quando il pilota è agganciato e la separazione stereo è effettivamente attiva. In caso contrario mostra **Mono · pilota non agganciato**. La presenza di due canali nel dispositivo audio, da sola, non significa che il segnale ricevuto sia stereo. La breve funzione **Ascolta anteprima** e il relativo WAV restano mono.
+
+Il decoder live tenta anche la ricezione **RDS**: mostra il **nome stazione (PS)**, il **RadioText** e il codice **PI** quando disponibili. I testi provengono da gruppi RDS con controllo CRC valido e sono mostrati solo dopo ricezione completa e ripetuta; non vengono cercati o inventati a partire dalla frequenza. In assenza di un testo verificato compare **in attesa RDS**. La stazione può non trasmettere RadioText, il messaggio può richiedere più tempo del nome, oppure la qualità del segnale può non consentirne la decodifica. Sono supportati PS e RadioText; questo non equivale alla decodifica di tutti i servizi RDS.
+
+Il cambio di frequenza e un nuovo avvio live cancellano i dati della sessione precedente. Le interruzioni del flusso RDS azzerano anche la ricostruzione dei testi, evitando di unire frammenti di trasmissioni diverse. **Ferma ascolto** conserva gli ultimi valori sotto **Ultimi dati ricevuti**; un aggiornamento dell'anteprima sulla stessa frequenza li mantiene. Il rapporto JSON include questi metadati radio con provenienza e orario, senza campioni IQ, audio o multiplex. Le verifiche stereo/RDS e i loro limiti sono riportati più avanti, separatamente dalla precedente prova mono.
+
 ### Riconoscimento delle stazioni FM
 
-Nella banda 87,5–108 MHz la verifica FM usa un canale da **200 kHz**, anche quando la scansione energetica ha trovato soltanto una porzione stretta del segnale. Cerca inoltre un **pilota a 19 kHz** stabile nel segnale demodulato, con caratteristiche compatibili con il multiplex FM. Il risultato “FM broadcast stereo (pilota 19 kHz rilevato)” indica questa evidenza nella forma d'onda; **l'audio riprodotto rimane mono**. In assenza di un pilota verificato, una compatibilità con audio FM può essere riportata come “FM broadcast mono possibile”, con confidenza bassa. La sola appartenenza alla banda FM non determina la classificazione.
+Nella banda 87,5–108 MHz la verifica FM usa un canale da **200 kHz**, anche quando la scansione energetica ha trovato soltanto una porzione stretta del segnale. Cerca inoltre un **pilota a 19 kHz** stabile nel segnale demodulato, con caratteristiche compatibili con il multiplex FM. Il risultato “FM broadcast stereo (pilota 19 kHz rilevato)” indica questa evidenza nella forma d'onda. **L'anteprima registrata rimane mono**; il decoder live verifica nuovamente il pilota sui campioni correnti per separare i canali. In assenza di un pilota verificato, una compatibilità con audio FM può essere riportata come “FM broadcast mono possibile”, con confidenza bassa. La sola appartenenza alla banda FM non determina la classificazione.
 
 Per le acquisizioni reali in questa banda, se il picco delle componenti IQ resta sotto il **12% del fondo scala ADC** e non è rilevato clipping apprezzabile, l'app può effettuare una seconda acquisizione con **LNA e VGA almeno a 32 dB**, conservando eventuali guadagni già superiori. Il risultato della seconda cattura viene valutato prima di essere conservato. Gli eventuali guadagni adottati rimangono associati a quel segnale e vengono riutilizzati nel suo dettaglio; **non modificano le preferenze globali salvate**. Non si tratta di un controllo automatico continuo del guadagno durante l'ascolto.
 
@@ -112,11 +118,11 @@ L'anteprima tenta soltanto formati per i quali esiste un'elaborazione dedicata. 
 
 Per AM, FM e FSK l'acquisizione del contenuto usa normalmente **2 secondi a 8 MS/s**. Se la banda indicativa è almeno 500 kHz, usa **0,5 secondi a 20 MS/s**, così da cercare anche un eventuale video analogico sufficientemente ampio. Una cattura breve può non contenere un pacchetto completo o un numero sufficiente di sincronismi. In demo restano i limiti del generatore sintetico: al massimo 0,25 secondi e 4 milioni di campioni, con durata effettiva indicata nelle note.
 
-L'audio FM di banda larga è mono, con de-enfasi a 50 µs. L'eventuale riconoscimento del pilota stereo non comporta la separazione dei canali sinistro e destro; RDS non è decodificato. Il decoder video mostra fino a 12 campi a risoluzione ridotta, ricavati dalla parte iniziale della cattura. Queste anteprime servono a esaminare il segnale e non sostituiscono ricevitori o decodificatori dedicati.
+Nelle brevi anteprime l'audio FM di banda larga è mono, con de-enfasi a 50 µs. La separazione stereo e la ricerca dei testi RDS sono disponibili nell'ascolto live, non nel WAV dell'anteprima. Il decoder video mostra fino a 12 campi a risoluzione ridotta, ricavati dalla parte iniziale della cattura. Queste anteprime servono a esaminare il segnale e non sostituiscono ricevitori o decodificatori dedicati.
 
 Il programma mantiene in memoria **fino a otto anteprime recenti**. Riaprire un contenuto ancora presente nella cache riutilizza l'anteprima e non occupa la radio. **Riprova contenuto** richiede una nuova acquisizione, utile se il segnale era intermittente. Se selezioni rapidamente più frequenze, la richiesta in attesa più recente sostituisce le precedenti, mentre l'acquisizione eventualmente già iniziata viene completata. Una nuova scansione svuota questa cache. Le misure RF e il contenuto possono quindi riferirsi a istanti diversi: un segnale può cambiare o sparire tra le due acquisizioni.
 
-Non sono implementati decodificatori generici per RDS, DMR, DVB-T, ATSC, Wi-Fi o flussi multimediali digitali. Un risultato **contenuto non determinabile** può dipendere da un formato non supportato, una cattura insufficiente, una stima di modulazione errata o scarsa qualità del segnale; non dimostra che il contenuto sia cifrato. La verifica dei frame AX.25 conferma la struttura e l'integrità del pacchetto ricevuto, non l'identità del mittente.
+Non sono implementati decodificatori generici per DMR, DVB-T, ATSC, Wi-Fi o flussi multimediali digitali. Un risultato **contenuto non determinabile** può dipendere da un formato non supportato, una cattura insufficiente, una stima di modulazione errata o scarsa qualità del segnale; non dimostra che il contenuto sia cifrato. La verifica dei frame AX.25 conferma la struttura e l'integrità del pacchetto ricevuto, non l'identità del mittente.
 
 ## Interpretazione dei risultati
 
@@ -190,6 +196,20 @@ L'ascolto live è stato provato su Windows a **98,699485 MHz**, usando il risult
 
 Il rapporto `verification/live_hardware.json` conserva questi dati. Durante questa prova non sono state segnalate interruzioni dai contatori del flusso audio. Il numero di campioni riprodotti è distinto da quello generato perché l'arresto interrompe anche l'audio ancora in attesa nel buffer.
 
+### Verifica stereo e RDS
+
+La versione stereo è stata provata con HackRF One a **98,7 MHz**, LNA/VGA **32/32 dB**, uscita **a due canali, 48 kHz** e volume al **5%**, per **35,063 secondi**. Il pilota è rimasto agganciato durante la riproduzione; sono stati riprodotti **1.656.096 frame stereo**. I contatori di blocchi IQ persi, frame audio scartati, buffer audio vuoto e underflow del dispositivo sono rimasti tutti a **zero**. Anche il worker RDS ha riportato zero errori e zero blocchi scartati. L'arresto ha richiesto circa **31 ms** e `hackrf_info` ha confermato che il ricevitore era nuovamente disponibile. Rapporto: `verification/stereo_rds_live.json`.
+
+**Nessun gruppo RDS valido è stato recuperato nella prova reale**: PI, nome stazione e RadioText sono rimasti vuoti. Anche quattro acquisizioni di 35 secondi a 98,7 e 105,1 MHz, incluse le prove a guadagni 32/40 e 40/32 dB, non hanno fornito gruppi verificati (`verification/rds_validation.json`). Queste misure confermano il funzionamento del flusso stereo e del decoder in parallelo, ma non una ricezione RDS riuscita via antenna. La separazione L/R e la decodifica dei testi sono verificate con segnali sintetici noti, rumore, errori di frequenza e cambiamenti di stazione.
+
+Per ripetere una prova limitata nel tempo senza cambiare le preferenze:
+
+```powershell
+.venv\Scripts\python tools\verify_stereo_rds.py --frequency-mhz 98.7 --seconds 35 --volume 0.05
+```
+
+Il comando è in sola ricezione, arresta l'audio automaticamente e salva il nuovo rapporto in `verification/stereo_rds_live.json`. Il volume predefinito, se omesso, è zero; sono disponibili anche `--lna` e `--vga`.
+
 ## Riferimenti
 
 - [HackRF One: specifiche e campo operativo](https://hackrf.readthedocs.io/en/latest/hackrf_one.html)
@@ -198,5 +218,7 @@ Il rapporto `verification/live_hardware.json` conserva questi dati. Durante ques
 - [Sample rate e filtri di banda](https://hackrf.readthedocs.io/en/latest/sampling_rate.html)
 - [GNU Radio: demodulazione FM in quadratura](https://wiki.gnuradio.org/index.php/Quadrature_Demod)
 - [GNU Radio: de-enfasi FM](https://wiki.gnuradio.org/index.php/FM_Deemphasis)
+- [ITU-R BS.450: trasmissione FM mono e stereo](https://www.itu.int/rec/R-REC-BS.450/en)
+- [gr-rds: struttura, offset e decodifica dei gruppi RDS](https://github.com/bastibl/gr-rds)
 - [TAPR: specifica AX.25 versione 2.2](https://files.tapr.org/tech_docs/AX25/AX25.2.2.pdf)
 - [ITU-R BT.470: sistemi televisivi analogici convenzionali](https://www.itu.int/rec/R-REC-BT.470/en)

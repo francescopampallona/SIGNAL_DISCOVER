@@ -174,7 +174,7 @@ def demodulate_audio(capture: Capture, family: str,
     if family == "FM" and bandwidth_hint_hz >= 80_000:
         b, a = signal.bilinear([1.], [50e-6, 1.], fs=output_rate)
         samples = signal.lfilter(b, a, samples)
-        notes.append("Audio FM mono, filtro a 15 kHz e de-enfasi di 50 µs; nessuna decodifica stereo.")
+        notes.append("Anteprima FM mono, filtro a 15 kHz e de-enfasi di 50 µs. Per lo stereo avvia l’ascolto live.")
         if pilot_verified:
             notes.append("Pilota stereo a 19 kHz verificato nel multiplex; l'anteprima riproduce il canale mono.")
     elif family == "FM":

@@ -13,6 +13,17 @@ from signal_discover.reports import export_analysis, export_csv
 
 
 class ReportTests(unittest.TestCase):
+    def test_radio_metadata_exports_verified_text_and_stereo_without_samples(self):
+        path = self.directory / "radio.json"
+        metadata = dict(stereo_locked=True, stereo_blend=.8, pilot_snr_db=np.float32(24.5),
+                        audio_channels=2, received_at="2026-11-27T21:00:00+00:00",
+                        rds=dict(pi="1234", station_name="TEST FM", radio_text="Messaggio ricevuto", groups=10))
+        export_analysis(str(path), self.analysis(), True, radio_metadata=metadata)
+        report = json.loads(path.read_text(encoding="utf-8"))
+        self.assertEqual(report["radio"]["rds"]["station_name"], "TEST FM")
+        self.assertTrue(report["radio"]["stereo_locked"])
+        self.assertEqual(report["radio"]["pilot_snr_db"], 24.5)
+
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()
         self.addCleanup(self.temporary.cleanup)

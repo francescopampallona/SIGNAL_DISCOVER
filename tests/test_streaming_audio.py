@@ -37,7 +37,8 @@ class StreamingDSPTests(unittest.TestCase):
                 np.testing.assert_allclose(streamed, whole, atol=1e-5)
                 self.assertEqual(streamed.dtype, np.float32)
                 self.assertLessEqual(np.max(abs(streamed)), .5)
-                frequencies, power = signal.periodogram(streamed[1000:], 48000)
+                audible = streamed[:, 0] if streamed.ndim == 2 else streamed
+                frequencies, power = signal.periodogram(audible[1000:], 48000)
                 self.assertAlmostEqual(frequencies[np.argmax(power)], 1000, delta=15)
 
     def test_both_offset_directions_recover_same_tone(self):
@@ -93,6 +94,22 @@ class AudioBufferTests(unittest.TestCase):
         with ring.lock:
             np.testing.assert_array_equal(self.render(ring, 4), np.zeros(4))
         self.assertEqual(ring.underruns, 2)
+
+    def test_stereo_ring_keeps_channels_distinct_and_counts_frames(self):
+        ring = AudioRingBuffer(5, channels=2)
+        ring.volume = .5
+        samples = np.column_stack((np.arange(8), -np.arange(8))).astype(np.float32)
+        ring.write(samples[:4])
+        out = np.empty((3, 2), np.float32)
+        ring.callback(out, 3, None, None)
+        np.testing.assert_array_equal(out, samples[:3] * .5)
+        ring.write(samples[4:])
+        out = np.empty((5, 2), np.float32)
+        ring.callback(out, 5, None, None)
+        np.testing.assert_array_equal(out, samples[3:] * .5)
+        self.assertEqual((ring.played_frames, ring.available, ring.dropped_frames), (8, 0, 0))
+        with self.assertRaises(ValueError):
+            ring.write(np.ones(4, np.float32))
 
 
 if __name__ == "__main__":

@@ -9,6 +9,8 @@ import threading
 import numpy as np
 from scipy import signal
 
+from .fm_stereo import FMStereoDecoder
+
 
 class StreamingResampler:
     """Causal polyphase FIR with an exact sample clock across arbitrary blocks."""
@@ -39,7 +41,7 @@ class StreamingResampler:
 
 
 class StreamingDemodulator:
-    """8 MS/s complex IQ -> continuous 48 kHz float32 mono, AM or FM only."""
+    """8 MS/s IQ -> 48 kHz audio; pilot-locked stereo for wide FM."""
     sample_rate = 8_000_000
     output_rate = 48_000
 
@@ -52,12 +54,18 @@ class StreamingDemodulator:
         if not np.isfinite(offset_hz) or abs(offset_hz) != self.sample_rate / 4:
             raise ValueError("La sintonia live richiede un offset di Fs/4.")
         self.wide = self.family == "FM" and bandwidth_hint_hz >= 75_000
+        self.channels = 2 if self.wide else 1
+        self.mpx_rate = 400_000
+        self.last_mpx = np.empty(0, np.float32)
+        self.stereo = FMStereoDecoder() if self.wide else None
+        self.metadata = dict(self.stereo.metadata) if self.wide else {}
         direction = -1 if offset_hz > 0 else 1
         self.oscillator = np.asarray([1, 1j * direction, -1, -1j * direction], np.complex64)
         self.phase = 0
-        # Flat through typical mono FM occupancy; >80 dB rejection at the
-        # post-decimation Nyquist edge, with only 20 taps per output sample.
-        taps = signal.firwin(401, 120_000, fs=self.sample_rate, window=("kaiser", 8.))
+        # Wide FM preserves sidebands from the 57-kHz RDS subcarrier as well
+        # as stereo; >70 dB rejection at the 200-kHz decimation Nyquist edge.
+        taps = signal.firwin(401, 150_000 if self.wide else 120_000,
+                             fs=self.sample_rate, window=("kaiser", 8.))
         self.rf = StreamingResampler(taps, down=20, dtype=np.complex64)
         self.channel_rate = 400_000
         cutoff = 150_000 if self.wide else min(60_000, max(8_000, bandwidth_hint_hz * .65))
@@ -73,20 +81,22 @@ class StreamingDemodulator:
         self.deemphasis_state = np.zeros(1, np.float64)
         taps = signal.firwin(501, 21_000, fs=self.channel_rate * 3, window=("kaiser", 8.)) * 3
         self.audio = StreamingResampler(taps, up=3, down=25)
+        self.audio_right = StreamingResampler(taps, up=3, down=25) if self.wide else None
 
     def process(self, iq):
+        self.last_mpx = np.empty(0, np.float32)
         iq = np.asarray(iq, dtype=np.complex64)
         if iq.ndim != 1 or not np.isfinite(iq).all():
             raise ValueError("Campioni IQ live non validi.")
         if not len(iq):
-            return np.empty(0, np.float32)
+            return np.empty((0, 2) if self.wide else 0, np.float32)
         mixed = np.empty_like(iq)
         for index in range(4):
             np.multiply(iq[index::4], self.oscillator[(self.phase + index) % 4], out=mixed[index::4])
         self.phase = (self.phase + len(iq)) % 4
         channel = self.rf.process(mixed)
         if not len(channel):
-            return np.empty(0, np.float32)
+            return np.empty((0, 2) if self.wide else 0, np.float32)
         channel, self.channel_state = signal.sosfilt(self.channel_filter, channel, zi=self.channel_state)
         if self.family == "FM":
             previous = np.empty_like(channel)
@@ -101,18 +111,25 @@ class StreamingDemodulator:
                 [1, -self.carrier_alpha], envelope, zi=self.carrier_state)
             # Do not amplify arbitrarily weak input to full loudness.
             baseband = envelope / np.maximum(carrier, .05)
-        baseband, self.audio_state = signal.sosfilt(self.audio_filter, baseband, zi=self.audio_state)
         if self.wide:
-            baseband, self.deemphasis_state = signal.lfilter(self.deemphasis_b,
-                self.deemphasis_a, baseband, zi=self.deemphasis_state)
+            self.last_mpx = np.asarray(baseband, dtype=np.float32)
+            stereo = self.stereo.process(self.last_mpx)
+            self.metadata = dict(self.stereo.metadata)
+            output = np.column_stack((self.audio.process(stereo[:, 0]),
+                                      self.audio_right.process(stereo[:, 1])))
+            return (.5 * np.tanh(output)).astype(np.float32)
+        baseband, self.audio_state = signal.sosfilt(self.audio_filter, baseband, zi=self.audio_state)
         output = self.audio.process(baseband.astype(np.float32))
         return (.5 * np.tanh(output)).astype(np.float32)
 
 
 class AudioRingBuffer:
     """Fixed storage; PortAudio callback never waits for its producer."""
-    def __init__(self, capacity=24_000):
-        self.data = np.empty(capacity, np.float32)
+    def __init__(self, capacity=24_000, channels=1):
+        if channels not in (1, 2) or capacity < 1:
+            raise ValueError("Buffer audio: 1 o 2 canali e capacità positiva.")
+        self.channels = channels
+        self.data = np.empty((capacity, channels), np.float32)
         self.read_position = 0
         self.available = 0
         self.lock = threading.Lock()
@@ -124,6 +141,10 @@ class AudioRingBuffer:
 
     def write(self, samples):
         samples = np.asarray(samples, dtype=np.float32)
+        if samples.ndim == 1 and self.channels == 1:
+            samples = samples[:, None]
+        if samples.ndim != 2 or samples.shape[1] != self.channels:
+            raise ValueError("Il numero di canali non corrisponde al buffer audio.")
         with self.lock:
             if len(samples) > len(self.data):
                 self.dropped_frames += len(samples) - len(self.data)
@@ -152,9 +173,9 @@ class AudioRingBuffer:
         try:
             count = min(frames, self.available)
             first = min(count, len(self.data) - self.read_position)
-            outdata[:first, 0] = self.data[self.read_position:self.read_position + first]
-            outdata[first:count, 0] = self.data[:count - first]
-            outdata[:count, 0] *= self.volume
+            outdata[:first] = self.data[self.read_position:self.read_position + first]
+            outdata[first:count] = self.data[:count - first]
+            outdata[:count] *= self.volume
             self.read_position = (self.read_position + count) % len(self.data)
             self.available -= count
             self.played_frames += count

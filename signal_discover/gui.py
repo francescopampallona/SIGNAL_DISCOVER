@@ -84,6 +84,7 @@ class Application(tk.Tk):
         self.live_state = "idle"
         self.live_volume = .25
         self.live_stats = None
+        self.radio_metadata = {}
         self.demo = tk.BooleanVar(value=demo)
         self.status = tk.StringVar(value="Pronto. Avvia una scansione oppure attiva la demo.")
         self.source_text = tk.StringVar()
@@ -476,6 +477,8 @@ class Application(tk.Tk):
         self.table.delete(*self.table.get_children())
         self.table_records.clear()
         self.content_cache.clear()
+        self.radio_metadata = {}
+        self.content_panel.clear_radio_metadata()
         self._discard_content_requests()
         self.content_key = None
         self.content_panel.set_live_available(False)
@@ -553,6 +556,9 @@ class Application(tk.Tk):
 
     def _request_content(self, record, force=False):
         key = id(record)
+        if key != self.content_key:
+            self.radio_metadata = {}
+            self.content_panel.clear_radio_metadata()
         self.content_key = key
         self._discard_content_requests()
         if key in self.content_cache and not force:
@@ -602,6 +608,8 @@ class Application(tk.Tk):
         config = replace(record.capture_config, frequency_hz=record.analysis.frequency_hz,
                          sample_rate=8_000_000, bandwidth_hint_hz=bandwidth)
         self.content_panel.stop()
+        self.radio_metadata = {}
+        self.content_panel.clear_radio_metadata()
         self._discard_content_requests()
         self.live_token += 1
         self.live_key = id(record)
@@ -691,6 +699,8 @@ class Application(tk.Tk):
         self.analysis_result = None
         self.analysis_record = None
         self.content_key = None
+        self.radio_metadata = {}
+        self.content_panel.clear_radio_metadata()
         self.content_panel.set_live_available(False)
         self.content_panel.reset("Attendo la stima della modulazione…", allow_retry=False)
         self.analysis_demo = demo
@@ -800,6 +810,7 @@ class Application(tk.Tk):
                         if state in ("starting", "playing"):
                             self.live_state = "pending" if state == "starting" else "playing"
                             self.live_stats = update
+                            self._show_radio_metadata(update)
                             self.content_panel.set_live_state(self.live_state, update.get("message", "Ascolto in corso…"))
                             if self.live_state == "playing":
                                 self.status.set("Ascolto live · Ferma ascolto per riprendere l’analisi automatica."
@@ -807,6 +818,8 @@ class Application(tk.Tk):
                 elif kind == "live_finished":
                     token, stats, error = payload
                     if token == self.live_token:
+                        if stats:
+                            self._show_radio_metadata(stats)
                         self.live_key = None
                         self.live_stats = stats
                         self.live_state = "error" if error else "idle"
@@ -864,6 +877,16 @@ class Application(tk.Tk):
                 transform=ax.transAxes, color=GOLD, fontsize=8, va="top")
         self.spectrum_figure.tight_layout(pad=.8)
         self.spectrum_canvas.draw_idle()
+
+    def _show_radio_metadata(self, update):
+        if self.analysis_record is None or id(self.analysis_record) != self.live_key:
+            return
+        names = ("frequency_hz", "audio_channels", "stereo_locked", "stereo_blend",
+                 "pilot_snr_db", "pilot_frequency_hz", "rds")
+        self.radio_metadata = {name: update[name] for name in names if name in update}
+        self.radio_metadata["source"] = "demo" if update.get("demo", self.analysis_record.capture_config.demo) else "hackrf"
+        self.radio_metadata["received_at"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        self.content_panel.set_radio_metadata(self.radio_metadata)
 
     def _add_classified(self, record: ClassifiedSignal):
         if not record.modulation_family:
@@ -955,7 +978,8 @@ class Application(tk.Tk):
                                 self.last_capture_config,
                                 modulation_family=self.analysis_record.modulation_family if self.analysis_record else None,
                                 analyzed_at=self.analysis_record.analyzed_at if self.analysis_record else None,
-                                content=self.content_panel.result.summary() if self.content_panel.result else None)
+                                content=self.content_panel.result.summary() if self.content_panel.result else None,
+                                radio_metadata=self.radio_metadata or None)
                 self.status.set("Report di analisi esportato.")
             except OSError as exc:
                 messagebox.showerror("Esportazione", str(exc), parent=self)
