@@ -29,11 +29,15 @@ def _channel(capture, target_rate):
     source = np.asarray(capture.samples[:count], dtype=np.complex64)
     if not np.isfinite(source).all():
         raise ValueError("Campioni IQ digitali non finiti.")
+    # Estimate receiver DC before mixing: afterwards it becomes a tone and
+    # may survive channel filtering (notably at Nyquist), raising correlation
+    # at every lag and hiding the cyclic prefix. Keep the source IQ unchanged.
+    dc = np.complex64(np.mean(source, dtype=np.complex128))
     mixed = np.empty(count, np.complex64)
     for first in range(0, count, 131072):
         end = min(count, first + 131072)
         phase = np.arange(first, end, dtype=np.float64) * (-2j * np.pi * offset / rate)
-        mixed[first:end] = source[first:end] * np.exp(phase)
+        mixed[first:end] = (source[first:end] - dc) * np.exp(phase)
     ratio = Fraction(int(target_rate), int(round(rate)))
     channel = signal.resample_poly(mixed, ratio.numerator, ratio.denominator)
     # Remove filter startup, which can look like an isolated DAB null.

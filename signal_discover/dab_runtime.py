@@ -143,8 +143,11 @@ class DabIQConverter:
         self.phase = (self.phase + len(x)) % 4
         x = self.resample.process(self.decimate.process(x))
         out = np.empty((len(x), 2), np.uint8)
-        out[:, 0] = np.clip(x.real * 127.5 + 127.5, 0, 255).astype(np.uint8)
-        out[:, 1] = np.clip(x.imag * 127.5 + 127.5, 0, 255).astype(np.uint8)
+        # RTL-TCP's CU8 convention is (byte - 128) / 128. Round rather than
+        # truncate, so a zero input remains exactly neutral and low-level
+        # samples do not acquire the previous one-LSB negative DC bias.
+        out[:, 0] = np.clip(np.rint(x.real * 128) + 128, 0, 255).astype(np.uint8)
+        out[:, 1] = np.clip(np.rint(x.imag * 128) + 128, 0, 255).astype(np.uint8)
         return out.tobytes()
 
 
@@ -351,7 +354,8 @@ def receive(config: CaptureConfig, service, stop, on_update, on_audio=None, volu
     audio_done = threading.Event()
     audio_error = []
     ring = AudioRingBuffer(capacity=24000, channels=2)
-    stats = dict(system="DAB+", frequency_hz=config.frequency_hz, channel=_channel(config.frequency_hz),
+    stats = dict(system="DAB+" if str(service.get("codec", "")).startswith("DAB+") else "DAB",
+                 frequency_hz=config.frequency_hz, channel=_channel(config.frequency_hz),
                  source="hackrf", state="starting", status="starting", service=dict(service),
                  message="Sincronizzazione DAB: " + str(service.get("label", sid)), detail="",
                  audio_rate=AUDIO_RATE, channels=2, audio_frames=0, cancelled=False, error="")

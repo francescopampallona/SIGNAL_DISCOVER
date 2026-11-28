@@ -17,6 +17,7 @@ LOCAL_DAB = (
     DigitalChannel("dab-6d", "6D", 187072000., "DAB+", 1536000., "Rai · Sicilia occidentale"),
 )
 LOCAL_TV = (
+    DigitalChannel("tv-26", "26", 514000000., "DVB-T/T2", 8000000., "Rai A · alternativa riportata da Televideo"),
     DigitalChannel("tv-27", "27", 522000000., "DVB-T/T2", 8000000., "Rai A · Monte Lauro"),
     DigitalChannel("tv-37", "37", 602000000., "DVB-T/T2", 8000000., "Rai MR10 · Monte Lauro"),
     DigitalChannel("tv-40", "40", 626000000., "DVB-T/T2", 8000000., "Rai B · Monte Lauro"),

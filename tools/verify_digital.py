@@ -10,6 +10,7 @@ import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from signal_discover.digital_broadcast import search
+from signal_discover.digital_channels import PROFILES
 from signal_discover.models import CaptureConfig
 from signal_discover.settings import load_settings, DEFAULT_PATH
 
@@ -31,7 +32,8 @@ def main():
     config.validate()
     profile = {"dab": "Rai · radio DAB+", "tv": "Rai · TV digitale", "all": "Rai · Caltagirone (radio e TV)"}[args.family]
     stop = threading.Event()
-    timer = threading.Timer(5 * (args.seconds + 6) + 20, stop.set)
+    attempts = 2 if config.lna_gain < 32 and config.vga_gain < 32 else 1
+    timer = threading.Timer(len(PROFILES[profile]) * attempts * (args.seconds + 9) + 20, stop.set)
     timer.daemon = True
     timer.start()
     statuses = {}

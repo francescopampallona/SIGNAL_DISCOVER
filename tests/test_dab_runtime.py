@@ -42,6 +42,26 @@ class DabRuntimeTests(unittest.TestCase):
         self.assertEqual(continuous, divided)
         self.assertEqual(len(continuous) // 2, 12800)
 
+    def test_zero_iq_has_the_rtl_tcp_neutral_byte_value(self):
+        encoded = dab_runtime.DabIQConverter(-2000000).process(bytes(10000))
+        self.assertTrue(encoded)
+        self.assertEqual(set(encoded), {128})
+
+    def test_both_hardware_offset_signs_preserve_frequency_and_iq_order(self):
+        count = 125000
+        n = np.arange(count)
+        for offset in (-2000000, 2000000):
+            # The received carrier lies at offset+100kHz before translation.
+            x = 40 * np.exp(2j * np.pi * (offset + 100000) * n / 8000000)
+            raw = np.column_stack((np.rint(x.real), np.rint(x.imag))).astype(np.int8).tobytes()
+            encoded = dab_runtime.DabIQConverter(offset).process(raw)
+            values = np.frombuffer(encoded, np.uint8).reshape(-1, 2).astype(np.float32) - 128
+            baseband = values[200:, 0] + 1j * values[200:, 1]
+            phase = np.unwrap(np.angle(baseband).astype(np.float64))
+            frequency = np.polyfit(np.arange(len(phase)), phase, 1)[0] * 2048000 / (2 * np.pi)
+            self.assertAlmostEqual(frequency, 100000, delta=5)
+            self.assertAlmostEqual(float(np.sqrt(np.mean(abs(baseband) ** 2))), 40, delta=.5)
+
     def test_usb_stop_is_an_error_not_no_signal(self):
         session = dab_runtime._Session(CaptureConfig(192352000), threading.Event())
         session.started = True

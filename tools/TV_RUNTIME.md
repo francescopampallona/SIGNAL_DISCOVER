@@ -7,12 +7,28 @@ https://github.com/CasualArclamp/DecDVB-T/releases/tag/v0.5.2 .
 estrae solo CLI, README e licenza GPL-3.0-or-later. Nessun driver viene modificato.
 Il decoder esegue le ottimizzazioni AVX2 se disponibili sulla CPU.
 
-Il modulo `signal_discover/tv_runtime.py` invoca esclusivamente `decode`:
-acquisizione 10 MS/s, canale da 8 MHz, guadagni dell'app, RF amp disattivato e
-alimentazione antenna disattivata. Il backend ufficiale applica esplicitamente
-`antenna_enable: false`. Poiché la CLI seleziona il primo dispositivo USB, prima
-di ogni sessione il programma richiede un solo HackRF collegato e verifica il
-seriale configurato. Il coordinatore dell'interfaccia evita sessioni RF simultanee.
+Il modulo `signal_discover/tv_runtime.py` invoca esclusivamente `decode`.
+L'acquisizione predefinita usa la stessa libreria nativa libhackrf della radio FM:
+**20 MS/s, filtro analogico 15 MHz, LO 1 MHz sopra il canale**. I campioni signed
+I,Q sono inoltrati senza conversioni o ricampionamento Python su una connessione
+TCP locale 127.0.0.1; DecDVB-T applica l'offset di -1 MHz e ricampiona nel suo DSP.
+Questo conserva il canale TV da 8 MHz dentro la parte piatta del filtro. La CLI
+HackRF diretta usava 10 MS/s e un filtro da circa 7,5 MHz, con bordi attenuati.
+
+Il backend nativo conserva seriale e guadagni dell'app, disattiva RF amp e
+alimentazione antenna, e condivide il lock libhackrf con gli altri ricevitori.
+Il dispositivo viene aperto solo dopo la connessione del decoder. La coda IQ
+è limitata a 16 MiB: un sovraccarico interrompe la sessione con un errore, evitando
+di interpretare campioni discontinui come assenza di segnali. Il risultato espone
+`hardware_stats`: byte ricevuti/inoltrati/persi, velocità misurata, RMS AC in LSB,
+livello dBFS, media I/Q e clipping. Il contatore di perdita riguarda la coda
+applicativa; non può rilevare da solo perdite interne al dispositivo USB.
+
+Il vecchio ingresso diretto è disponibile esclusivamente su richiesta esplicita
+con `receiver_backend="direct"` nelle API probe/play; non esiste fallback nascosto.
+Questo ingresso legacy richiede un solo HackRF collegato e verifica il seriale
+prima di lanciare la CLI che sceglie il primo dispositivo. Il coordinatore
+dell'interfaccia evita sessioni RF simultanee.
 
 La ricerca accetta programmi realmente letti nelle tabelle MPEG-TS PAT, PMT e SDT
 con CRC corretto; non assegna i nomi Rai in base alla sola frequenza. Il sistema
@@ -43,5 +59,16 @@ Verifiche offline effettuate sul sistema:
   su file IQ DVB-T2 32K/256-QAM e ricevuto dal decoder, poi riprodotto da
   TSPlayer/FFmpeg. Verificati 34,71 MB TS, 74 fotogrammi video e 283.920 frame
   audio stereo, nessun pacchetto perso con coda del lettore da 16 MiB.
+- Nuovo ingresso TCP: IQ sintetico a 20 MS/s con offset di -1 MHz, inviato
+  a velocità reale, 51.928 pacchetti TS e servizio DVB-T2 decodificati. L'intero
+  adattatore nativo verificato con una sorgente sostitutiva su file conserva i
+  bytes signed I/Q, legge il servizio e chiude sorgente, socket e processo.
 
 Questi test con IQ generati su file non sono prove di ricezione radio locale.
+
+Verifica RF del nuovo backend: 12 secondi per prova su 602 MHz (guadagni 32/32 e
+40/32) e 626 MHz (40/32), circa 481 MB IQ per prova, nessuna perdita nella coda
+e nessun clipping ADC. Nella posizione/antenna della prova non sono stati letti
+servizi TS né una sincronizzazione TPS/L1 completa. Le varianti offline su IQ
+reali con rimozione DC o coniugazione non hanno prodotto servizi; nessuna
+trasformazione sperimentale è quindi applicata alla ricezione normale.

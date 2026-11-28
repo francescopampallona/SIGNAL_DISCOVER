@@ -66,6 +66,28 @@ class DigitalDetectionTests(unittest.TestCase):
         self.assertEqual(result["hypothesis"], "OFDM compatibile con DVB-T/T2")
         self.assertFalse(result["decoder_confirmed"])
 
+    def test_tv_cp_survives_receiver_dc_with_lo_one_mhz_above_channel(self):
+        capture = make_demo_capture(602e6, "DVB", duration_s=.2, sample_rate=20000000)
+        # Move the demo's -Fs/4 signal to -1 MHz, as in the real TV capture.
+        # Receiver DC then lands at Nyquist after the 2-MS/s channel selection,
+        # where it can survive the resampler and dominate every CP lag.
+        n = np.arange(len(capture.samples))
+        capture.samples *= (.08 * np.exp(2j * np.pi * 4e6 * n / capture.sample_rate)).astype(np.complex64)
+        capture.center_hz = capture.requested_hz + 1e6
+        clean = inspect_digital(capture, "DVB")
+        capture.samples += np.complex64((-1.0 - 6.6j) / 128)
+        first_sample = capture.samples[0]
+        result = inspect_digital(capture, "DVB")
+        self.assertTrue(clean["detected"])
+        self.assertTrue(result["detected"])
+        self.assertEqual(result["standard_candidate"], "DVB")
+        self.assertAlmostEqual(result["metrics"]["useful_symbol_us"], 896.)
+        self.assertAlmostEqual(result["metrics"]["guard_us"], 112.)
+        self.assertLess(result["metrics"]["cp_background"], .1)
+        self.assertAlmostEqual(result["metrics"]["cp_peak"], clean["metrics"]["cp_peak"], places=3)
+        self.assertEqual(capture.samples[0], first_sample)
+        self.assertFalse(result["decoder_confirmed"])
+
     def test_t2_timing_does_not_claim_t2_without_p1_l1(self):
         samples = cp_signal(8000000, 28672, 4256)
         result = inspect_digital(Capture(samples, 8000000, 626e6, 626e6), "DVB-T2")

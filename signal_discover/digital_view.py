@@ -118,6 +118,12 @@ class DigitalPanel(ttk.Frame):
         result = self.selected() or {}
         entry = self.services.get(self.service.get())
         details = result.get("detail", result.get("message", ""))
+        hardware = result.get("hardware_stats", {})
+        if hardware:
+            details += (f"\nAcquisizione {hardware.get('sample_rate', 0) / 1e6:g} MS/s"
+                        f" · IQ ricevuti {hardware.get('iq_bytes', 0) / 1e6:.1f} MB"
+                        f" · persi {hardware.get('iq_dropped_bytes', 0)} byte"
+                        f" · saturazione {hardware.get('adc_clip_fraction', 0):.2%}")
         if entry:
             kind = {"audio": "Audio", "video": "Audio/video", "data": "Dati non riproducibili"}.get(entry.get("kind"), "Servizio")
             access = "Accesso condizionato segnalato" if entry.get("encrypted") else "Nessun accesso condizionato segnalato"
